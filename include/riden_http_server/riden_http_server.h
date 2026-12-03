@@ -42,11 +42,14 @@ class RidenHttpServer
     void handle_lxi_identification();
     void handle_not_found();
     void handle_control_get();
+    void handle_bench_get();
     void handle_status_get();
     void handle_set_i();
     void handle_set_v();
     void handle_set_i_range();
     void handle_toggle_out();
+    void handle_api_ovp_ocp();
+    void handle_api_preset_recall();
     
     void handle_modbus_qps();
     void send_redirect_root();
