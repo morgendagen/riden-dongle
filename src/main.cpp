@@ -136,7 +136,9 @@ static bool connect_wifi(const char *hostname)
     LOG_LN("WiFi initializing");
 
     WiFiManager wifiManager;
-    wifiManager.setHostname(hostname);
+    if (hostname != nullptr) {
+        wifiManager.setHostname(hostname);
+    }
     wifiManager.setDebugOutput(false);
     wifiManager.setAPCallback(wifi_manager_config_mode_callback);
 
@@ -145,10 +147,10 @@ static bool connect_wifi(const char *hostname)
     bool wifi_connected = false;
     if (force_wifi_configuration) {
         LOG_LN("WiFi starting configuration portal");
-        wifi_connected = wifiManager.startConfigPortal(hostname);
+        wifi_connected = hostname != nullptr ? wifiManager.startConfigPortal(hostname) : wifiManager.startConfigPortal();
     } else {
         LOG_LN("WiFi auto-connecting");
-        wifi_connected = wifiManager.autoConnect(hostname);
+        wifi_connected = hostname != nullptr ? wifiManager.autoConnect(hostname) : wifiManager.autoConnect();
     }
     if (wifi_connected) {
 
@@ -176,7 +178,9 @@ static bool connect_wifi(const char *hostname)
 #endif
             }
         }
-        ArduinoOTA.setHostname(hostname);
+        if (hostname != nullptr) {
+            ArduinoOTA.setHostname(hostname);
+        }
         ArduinoOTA.begin();
         MDNS.addServiceTxt("arduino", "tcp", "app_version", RidenDongle::version_string);
         if (RidenDongle::build_time != nullptr) {
