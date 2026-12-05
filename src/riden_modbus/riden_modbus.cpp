@@ -2,19 +2,17 @@
 //
 // SPDX-License-Identifier: MIT
 
+#include <riden_compat.h>
 #include <riden_config/riden_config.h>
 #include <riden_logging/riden_logging.h>
 #include <riden_modbus/riden_modbus.h>
 
 #include <Arduino.h>
 #ifndef MOCK_RIDEN
-#ifdef MODBUS_USE_SOFWARE_SERIAL
+#ifdef ESP32
+#define SerialRuideng Serial1
+#elif defined(MODBUS_USE_SOFWARE_SERIAL)
 #include <SoftwareSerial.h>
-#endif
-
-#define BUF_SIZE 100
-
-#ifdef MODBUS_USE_SOFWARE_SERIAL
 SoftwareSerial SerialRuideng = SoftwareSerial(MODBUS_RX, MODBUS_TX);
 #else
 #define SerialRuideng Serial
@@ -37,7 +35,14 @@ bool RidenModbus::begin()
 
     LOG_LN("RuidengModbus initializing");
 
-#ifdef MODBUS_USE_SOFWARE_SERIAL
+#ifdef ESP32
+    LOG_F("RuidengModbus UART1 baud=%u rx=%d tx=%d\r\n",
+          riden_config.get_uart_baudrate(),
+          riden_config.get_uart_rx_pin(),
+          riden_config.get_uart_tx_pin());
+    SerialRuideng.begin(riden_config.get_uart_baudrate(), SERIAL_8N1,
+                        riden_config.get_uart_rx_pin(), riden_config.get_uart_tx_pin());
+#elif defined(MODBUS_USE_SOFWARE_SERIAL)
     SerialRuideng.begin(riden_config.get_uart_baudrate(), SWSERIAL_8N1);
 #else
     SerialRuideng.begin(riden_config.get_uart_baudrate(), SERIAL_8N1);

@@ -2,7 +2,7 @@
 #include "rpc_enums.h"
 #include "rpc_packets.h"
 
-#include <ESP8266mDNS.h>
+#include <riden_compat.h>
 #include <SCPI_Parser.h>
 #include <list>
 
@@ -63,10 +63,9 @@ void VXI_Server::begin(bool bNext)
 
     LOG_F("Listening for VXI commands on TCP port %u\n", (uint32_t)vxi_port);
     if (vxi_port.is_noncyclic()) {
-        if (MDNS.isRunning()) {
+        if (riden_mdns_is_running()) {
             LOG_LN("VXI_Server advertising as vxi-11.");
-            auto scpi_service = MDNS.addService(NULL, "vxi-11", "tcp", (uint32_t)vxi_port);
-            MDNS.addServiceTxt(scpi_service, "version", SCPI_STD_VERSION_REVISION);
+            riden_mdns_add_service("vxi-11", "tcp", (uint16_t)vxi_port, "version", SCPI_STD_VERSION_REVISION);
         }
     }
     // else: no mDNS, port changes too often

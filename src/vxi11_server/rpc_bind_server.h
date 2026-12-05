@@ -7,8 +7,7 @@
 
 #include "utilities.h"
 #include "vxi_server.h"
-#include <ESP8266WiFi.h>
-#include <WiFiUdp.h>
+#include <riden_compat.h>
 
   // class VXI_Server; // forward declaration
 

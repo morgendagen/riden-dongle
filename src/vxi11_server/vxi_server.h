@@ -2,7 +2,7 @@
 
 #include "utilities.h"
 #include "wifi_ext.h"
-#include <ESP8266WiFi.h>
+#include <riden_compat.h>
 #include <SCPI_Parser.h>
 #include <list>
 

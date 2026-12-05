@@ -15,12 +15,15 @@
 #include <Arduino.h>
 #include <ArduinoOTA.h>
 #include <EEPROM.h>
-#include <ESP8266WiFi.h>
+#include <riden_compat.h>
+#ifndef ESP32
 #include <ESP8266WiFiGratuitous.h>
-#include <ESP8266mDNS.h>
+#include <coredecls.h>
+#else
+#include <esp_sntp.h>
+#endif
 #include <Ticker.h>
 #include <WiFiManager.h>
-#include <coredecls.h>
 #include <time.h>
 
 #define NTP_SERVER "pool.ntp.org"
@@ -70,16 +73,20 @@ static bool connect_wifi(const char *hostname);
 /**
  * Invoked when time has been received from an NTP server.
  */
+#ifdef ESP32
+static void on_time_received(struct timeval *tv);
+#else
 static void on_time_received();
+#endif
 
 void setup()
 {
-    pinMode(LED_BUILTIN, OUTPUT);
+    pinMode(STATUS_LED_PIN, OUTPUT);
     led_ticker.attach(0.6, tick);
 
-#ifdef MODBUS_USE_SOFWARE_SERIAL
-    Serial.begin(74880);
-    delay(1000);
+#if defined(ESP32) || defined(MODBUS_USE_SOFWARE_SERIAL)
+    Serial.begin(115200);
+    delay(500);
 #endif
 
     riden_config.begin();
@@ -98,7 +105,7 @@ void setup()
         sprintf(hostname, "%s-%08u", riden_modbus.get_type().c_str(), serial_number);
 
         if (!connect_wifi(hostname)) {
-            ESP.reset();
+            riden_restart();
             delay(1000);
         }
 
@@ -109,12 +116,12 @@ void setup()
 
         // turn off led
         led_ticker.detach();
-        digitalWrite(LED_BUILTIN, HIGH);
+        digitalWrite(STATUS_LED_PIN, HIGH);
 
         connected = true;
     } else {
         if (!connect_wifi(nullptr)) {
-            ESP.reset();
+            riden_restart();
             delay(1000);
         }
         led_ticker.attach(0.1, tick);
@@ -148,7 +155,9 @@ static bool connect_wifi(const char *hostname)
         LOG_F("WiFi SSID: %s\r\n", WiFi.SSID().c_str());
         LOG_F("IP: %s\r\n", WiFi.localIP().toString().c_str());
 
+#ifndef ESP32
         experimental::ESP8266WiFiGratuitous::stationKeepAliveSetIntervalMs();
+#endif
         if (hostname != nullptr) {
             if (!MDNS.begin(hostname)) {
                 while (true) {
@@ -158,8 +167,13 @@ static bool connect_wifi(const char *hostname)
             String tz = riden_config.get_timezone_spec();
             if (tz.length() > 0) {
                 // Get time via NTP
+#ifdef ESP32
+                sntp_set_time_sync_notification_cb(on_time_received);
+                configTzTime(tz.c_str(), NTP_SERVER);
+#else
                 settimeofday_cb(on_time_received);
                 configTime(tz.c_str(), NTP_SERVER);
+#endif
             }
         }
         ArduinoOTA.setHostname(hostname);
@@ -192,7 +206,7 @@ void loop()
             did_update_time = true;
         }
 
-        MDNS.update();
+        riden_mdns_update();
         riden_modbus.loop();
         riden_scpi.loop();
         modbus_bridge.loop();
@@ -206,8 +220,8 @@ void loop()
 void tick()
 {
     // Toggle led state
-    int state = digitalRead(LED_BUILTIN);
-    digitalWrite(LED_BUILTIN, !state);
+    int state = digitalRead(STATUS_LED_PIN);
+    digitalWrite(STATUS_LED_PIN, !state);
 }
 
 void wifi_manager_config_mode_callback(WiFiManager *myWiFiManager)
@@ -216,8 +230,17 @@ void wifi_manager_config_mode_callback(WiFiManager *myWiFiManager)
     led_ticker.attach(0.2, tick);
 }
 
+#ifdef ESP32
+void on_time_received(struct timeval *tv)
+{
+    (void)tv;
+    LOG_LN("Time has been received");
+    has_time = true;
+}
+#else
 void on_time_received()
 {
     LOG_LN("Time has been received");
     has_time = true;
 }
+#endif

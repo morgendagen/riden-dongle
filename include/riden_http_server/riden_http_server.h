@@ -4,12 +4,11 @@
 
 #pragma once
 
+#include <riden_compat.h>
 #include <riden_modbus/riden_modbus.h>
 #include <riden_modbus_bridge/riden_modbus_bridge.h>
 #include <riden_scpi/riden_scpi.h>
 #include <vxi11_server/vxi_server.h>
-
-#include <ESP8266WebServer.h>
 
 #define HTTP_RAW_PORT 80
 
@@ -29,7 +28,7 @@ class RidenHttpServer
     RidenScpi &scpi;
     RidenModbusBridge &bridge;
     VXI_Server &vxi_server;
-    ESP8266WebServer server;
+    RidenWebServer server;
 
     void handle_root_get();
     void handle_psu_get();

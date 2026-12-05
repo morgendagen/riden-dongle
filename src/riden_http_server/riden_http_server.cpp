@@ -8,7 +8,7 @@
 #include <riden_logging/riden_logging.h>
 #include <vxi11_server/vxi_server.h>
 
-#include <ESP8266mDNS.h>
+#include <riden_compat.h>
 #include <TinyTemplateEngineMemoryReader.h>
 #include <list>
 
@@ -129,11 +129,9 @@ bool RidenHttpServer::begin()
     server.onNotFound(std::bind(&RidenHttpServer::handle_not_found, this));
     server.begin(port());
 
-    if (MDNS.isRunning() && modbus.is_connected()) {
-        auto lxi_service = MDNS.addService(NULL, "lxi", "tcp", port()); // allows discovery by lxi-tools
-        MDNS.addServiceTxt(lxi_service, "path", "/");
-        auto http_service = MDNS.addService(NULL, "http", "tcp", port());
-        MDNS.addServiceTxt(http_service, "path", "/");
+    if (riden_mdns_is_running() && modbus.is_connected()) {
+        riden_mdns_add_service("lxi", "tcp", port(), "path", "/"); // allows discovery by lxi-tools
+        riden_mdns_add_service("http", "tcp", port(), "path", "/");
     }
 
     return true;
@@ -290,7 +288,16 @@ void RidenHttpServer::handle_config_get()
             server.sendContent("<option value='" + option_string + "'>" + option_string + "</option>");
         }
     }
+#ifdef ESP32
+    server.sendContent("</select></td></tr>");
+    server.sendContent("<tr><th>UART RX Pin (GPIO)</th><td><input type='number' name='uart_rx_pin' min='0' max='21' value='" + String(riden_config.get_uart_rx_pin()) + "'></td></tr>");
+    server.sendContent("<tr><th>UART TX Pin (GPIO)</th><td><input type='number' name='uart_tx_pin' min='0' max='21' value='" + String(riden_config.get_uart_tx_pin()) + "'></td></tr>");
+    server.sendContent("<tr><th></th><td><input type='submit' value='Save'></td></tr></tbody></table></div></form>");
+    server.sendContent("<form method='post' action='/firmware/update/' enctype='multipart/form-data'><div class='box'><h2>Firmware Update</h2><table class='info'><tbody><tr><th>Firmware .bin file</th><td><input type='file' name='firmware' accept='.bin'></td></tr><tr><th></th><td><input type='submit' value='Update'></td></tr></tbody></table></div></form>");
+    server.sendContent("<div class='box danger'><h2>Danger Zone</h2><a href='/reboot/dongle/'>Reboot Dongle</a><br><a href='/reboot/dongle/?config_portal=true'>Reboot Dongle to Web Configuration Portal</a><br></div>");
+#else
     server.sendContent_P(HTML_CONFIG_BODY_3);
+#endif
     server.sendContent_P(HTML_FOOTER);
     server.sendContent("");
 }
@@ -304,6 +311,15 @@ void RidenHttpServer::handle_config_post()
     LOG_F("Selected baudrate: %u\r\n", uart_baudrate);
     riden_config.set_timezone_name(tz);
     riden_config.set_uart_baudrate(uart_baudrate);
+#ifdef ESP32
+    if (server.hasArg("uart_rx_pin") && server.hasArg("uart_tx_pin")) {
+        int8_t rx_pin = (int8_t)std::strtol(server.arg("uart_rx_pin").c_str(), nullptr, 10);
+        int8_t tx_pin = (int8_t)std::strtol(server.arg("uart_tx_pin").c_str(), nullptr, 10);
+        LOG_F("Selected UART RX/TX pins: %d / %d\r\n", rx_pin, tx_pin);
+        riden_config.set_uart_rx_pin(rx_pin);
+        riden_config.set_uart_tx_pin(tx_pin);
+    }
+#endif
     riden_config.commit();
 
     send_redirect_self();
@@ -315,14 +331,17 @@ void RidenHttpServer::handle_firmware_update_post()
 
     if (upload.status == UPLOAD_FILE_START) {
         // if(_debug) Serial.setDebugOutput(true);
-        uint32_t maxSketchSpace;
-
-        WiFiUDP::stopAll();
-        maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
-
+        riden_udp_stop_all();
+#ifdef ESP32
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+            Update.end();
+        }
+#else
+        uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
         if (!Update.begin(maxSketchSpace)) { // start with max available size
             Update.end();
         }
+#endif
     } else if (upload.status == UPLOAD_FILE_WRITE) {
         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
         }
@@ -341,7 +360,7 @@ void RidenHttpServer::finish_firmware_update_post()
         server.setContentLength(CONTENT_LENGTH_UNKNOWN);
         server.send(200, "text/html", HTML_HEADER);
         server.sendContent_P(HTML_DONGLE_UPDATE_1);
-        server.sendContent(Update.getErrorString());
+        server.sendContent(riden_update_error_string());
         server.sendContent_P(HTML_DONGLE_UPDATE_2);
         server.sendContent_P(HTML_FOOTER);
         server.sendContent("");
@@ -394,7 +413,7 @@ void RidenHttpServer::handle_reboot_dongle_get()
     server.sendContent_P(HTML_FOOTER);
     server.sendContent("");
     delay(500);
-    ESP.reset();
+    riden_restart();
     delay(1000);
 }
 
@@ -563,9 +582,9 @@ void RidenHttpServer::send_network_info()
     send_info_row("IP", WiFi.localIP().toString());
     send_info_row("Subnet", WiFi.subnetMask().toString());
     send_info_row("Default Gateway", WiFi.gatewayIP().toString());
-    for (int i = 0;; i++) {
+    for (int i = 0; i < 2; i++) {
         auto dns = WiFi.dnsIP(i);
-        if (!dns.isSet()) {
+        if (!riden_ip_is_set(dns)) {
             break;
         }
         send_info_row("DNS", dns.toString());
