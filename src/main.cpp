@@ -75,6 +75,8 @@ static bool connect_wifi(const char *hostname);
  */
 #ifdef ESP32
 static void on_time_received(struct timeval *tv);
+static String serial_rx_line;
+static bool handle_serial_console();
 #else
 static void on_time_received();
 #endif
@@ -145,6 +147,8 @@ static bool connect_wifi(const char *hostname)
     bool force_wifi_configuration = riden_config.get_and_reset_config_portal_on_boot();
 
     bool wifi_connected = false;
+#ifdef ESP32
+    wifiManager.setConfigPortalBlocking(false);
     if (force_wifi_configuration) {
         LOG_LN("WiFi starting configuration portal");
         wifi_connected = hostname != nullptr ? wifiManager.startConfigPortal(hostname) : wifiManager.startConfigPortal();
@@ -152,6 +156,30 @@ static bool connect_wifi(const char *hostname)
         LOG_LN("WiFi auto-connecting");
         wifi_connected = hostname != nullptr ? wifiManager.autoConnect(hostname) : wifiManager.autoConnect();
     }
+    if (!wifi_connected) {
+        Serial.println("READY: WiFi portal active. Send: WIFI <ssid> <password> | WIFI STATUS | UART <rx> <tx> [baud] | HELP");
+        while (WiFi.status() != WL_CONNECTED) {
+            wifiManager.process();
+            if (handle_serial_console()) {
+                break;
+            }
+            delay(10);
+        }
+        wifi_connected = (WiFi.status() == WL_CONNECTED);
+        if (wifi_connected) {
+            wifiManager.stopConfigPortal();
+            WiFi.mode(WIFI_STA);
+        }
+    }
+#else
+    if (force_wifi_configuration) {
+        LOG_LN("WiFi starting configuration portal");
+        wifi_connected = hostname != nullptr ? wifiManager.startConfigPortal(hostname) : wifiManager.startConfigPortal();
+    } else {
+        LOG_LN("WiFi auto-connecting");
+        wifi_connected = hostname != nullptr ? wifiManager.autoConnect(hostname) : wifiManager.autoConnect();
+    }
+#endif
     if (wifi_connected) {
 
         LOG_F("WiFi SSID: %s\r\n", WiFi.SSID().c_str());
@@ -219,6 +247,9 @@ void loop()
     }
     http_server.loop();
     ArduinoOTA.handle();
+#ifdef ESP32
+    handle_serial_console();
+#endif
 }
 
 void tick()
@@ -240,6 +271,88 @@ void on_time_received(struct timeval *tv)
     (void)tv;
     LOG_LN("Time has been received");
     has_time = true;
+}
+
+static bool handle_serial_console()
+{
+    while (Serial.available()) {
+        char c = (char)Serial.read();
+        if (c == '\r') continue;
+        if (c != '\n') {
+            if (serial_rx_line.length() < 256) serial_rx_line += c;
+            continue;
+        }
+        String line = serial_rx_line;
+        serial_rx_line = "";
+        line.trim();
+        if (line.length() == 0) continue;
+
+        if (line.equalsIgnoreCase("HELP")) {
+            Serial.println("Commands: WIFI <ssid> <password> | WIFI STATUS | WIFI RESET | UART <rx> <tx> [baud] | REBOOT");
+        } else if (line.equalsIgnoreCase("WIFI STATUS")) {
+            Serial.printf("STATUS connected=%d ssid=%s ip=%s rssi=%d rx=%d tx=%d baud=%u\r\n",
+                          WiFi.status() == WL_CONNECTED ? 1 : 0,
+                          WiFi.SSID().c_str(),
+                          WiFi.localIP().toString().c_str(),
+                          WiFi.RSSI(),
+                          riden_config.get_uart_rx_pin(),
+                          riden_config.get_uart_tx_pin(),
+                          riden_config.get_uart_baudrate());
+        } else if (line.equalsIgnoreCase("WIFI RESET")) {
+            Serial.println("OK resetting WiFi credentials...");
+            WiFi.disconnect(true, true);
+            delay(300);
+            riden_restart();
+        } else if (line.equalsIgnoreCase("REBOOT")) {
+            Serial.println("OK rebooting...");
+            delay(200);
+            riden_restart();
+        } else if (line.startsWith("WIFI ") || line.startsWith("wifi ")) {
+            String rest = line.substring(5);
+            rest.trim();
+            int sp = rest.indexOf(' ');
+            String ssid = sp > 0 ? rest.substring(0, sp) : rest;
+            String pass = sp > 0 ? rest.substring(sp + 1) : "";
+            ssid.trim();
+            pass.trim();
+            if (ssid.length() == 0) {
+                Serial.println("ERR usage: WIFI <ssid> <password>");
+                continue;
+            }
+            Serial.printf("Connecting to SSID '%s'...\r\n", ssid.c_str());
+            WiFi.mode(WIFI_STA);
+            WiFi.persistent(true);
+            WiFi.begin(ssid.c_str(), pass.c_str());
+            unsigned long t0 = millis();
+            while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000UL) {
+                delay(200);
+            }
+            if (WiFi.status() == WL_CONNECTED) {
+                Serial.printf("OK WIFI CONNECTED ip=%s rssi=%d\r\n",
+                              WiFi.localIP().toString().c_str(), WiFi.RSSI());
+                return true;
+            } else {
+                Serial.printf("ERR WIFI TIMEOUT status=%d\r\n", (int)WiFi.status());
+            }
+        } else if (line.startsWith("UART ") || line.startsWith("uart ")) {
+            int rx = -1, tx = -1;
+            unsigned long baud = riden_config.get_uart_baudrate();
+            int n = sscanf(line.c_str() + 5, "%d %d %lu", &rx, &tx, &baud);
+            if (n >= 2 && rx >= 0 && rx <= 21 && tx >= 0 && tx <= 21) {
+                riden_config.set_uart_rx_pin((int8_t)rx);
+                riden_config.set_uart_tx_pin((int8_t)tx);
+                if (n >= 3) riden_config.set_uart_baudrate((uint32_t)baud);
+                riden_config.commit();
+                Serial.printf("OK UART rx=%d tx=%d baud=%u (send REBOOT to apply)\r\n",
+                              rx, tx, (unsigned)baud);
+            } else {
+                Serial.println("ERR usage: UART <rx_gpio> <tx_gpio> [baud]");
+            }
+        } else {
+            Serial.println("ERR unknown command (send HELP)");
+        }
+    }
+    return false;
 }
 #else
 void on_time_received()
