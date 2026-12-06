@@ -199,50 +199,169 @@ canvas#chart{width:100%;height:100%;display:block}
 
 static const char HTML_FOOTER[] PROGMEM = R"==(</main></body></html>)==";
 
-static const char HTML_CONFIG_BODY_1[] PROGMEM =
-    "<form method='post'>"
-    "    <div class='box'>"
-    "        <h2>Dongle Configuration</h2>"
-    "        <table class='info'>"
-    "            <tbody>"
-    "                <tr>"
-    "                    <th>Time Zone</th>"
-    "                    <td><select name='timezone'>";
+static const char HTML_HOME_BODY[] PROGMEM = R"==(
+<div id="home-root"><div class="box"><p style="color:var(--muted);margin:0">Loading device status…</p></div></div>
+<script>
+(async function(){
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const rows = list => list.map(([k,v]) => '<tr><th>'+esc(k)+'</th><td>'+esc(v)+'</td></tr>').join('');
+  async function load(){
+    try{
+      const d = await (await fetch('/api/info', {cache:'no-store'})).json();
+      if(!d.connected){
+        document.getElementById('home-root').innerHTML =
+          '<div class="box danger"><h2>Unable to communicate with power supply</h2>' +
+          '<p>Make sure you have configured the power supply for TTL at the <a href="/config/">configured</a> baudrate.</p>' +
+          '<p>Power-cycle the power supply if you modified its configuration.</p></div>' +
+          '<div class="box"><h2>Riden Dongle</h2><table class="info"><tbody>' +
+          rows([['Version',d.version],['Build Time',d.build_time||'—'],['IP',d.ip],['Hostname',d.hostname]]) +
+          '</tbody></table></div>';
+        return;
+      }
+      const netRows = [['Hostname',d.hostname],['mDNS',d.hostname+'.local'],['WiFi Network',d.ssid],['IP',d.ip],['Subnet',d.subnet],['Default Gateway',d.gateway]];
+      (d.dns||[]).forEach(x => netRows.push(['DNS',x]));
+      const clHtml = (d.clients && d.clients.length)
+        ? d.clients.map(c => '<tr><td>'+esc(c.ip)+'</td><td>'+esc(c.protocol)+'</td><td><button type="button" data-ip="'+esc(c.ip)+'" data-proto="'+esc(c.protocol)+'">Disconnect</button></td></tr>').join('')
+        : '<tr><td colspan="3" style="color:var(--muted)">No active remote clients</td></tr>';
+      document.getElementById('home-root').innerHTML =
+        '<div class="box"><h2>Riden Dongle</h2><table class="info"><tbody>'+rows([['Version',d.version],['Build Time',d.build_time||'—']])+'</tbody></table></div>' +
+        '<div class="box"><h2><span>Power Supply</span><a href="/psu/" style="font-size:12px">Details &rarr;</a></h2><table class="info"><tbody>'+rows([['Model',d.model],['Firmware',d.firmware],['Serial Number',d.serial]])+'</tbody></table></div>' +
+        '<div class="box"><h2>Network Configuration</h2><table class="info"><tbody>'+rows(netRows)+'</tbody></table></div>' +
+        '<div class="box"><h2>Network Services</h2><table class="info"><tbody>'+rows([
+          ['Web Server Port',d.http_port],['Modbus TCP Port',d.modbus_port],['VXI-11 Port',d.vxi_port],['SCPI RAW Port',d.scpi_port],
+          ['VISA (VXI-11)',d.visa_vxi],['VISA (SCPI RAW)',d.visa_raw]
+        ])+'</tbody></table></div>' +
+        '<div class="box"><h2>Connected Clients</h2><table class="clients"><thead><tr><th>IP Address</th><th>Protocol</th><th></th></tr></thead><tbody>'+clHtml+'</tbody></table></div>';
+      document.querySelectorAll('#home-root button[data-ip]').forEach(b => {
+        b.onclick = async () => {
+          await fetch('/disconnect_client/', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+            body: 'ip='+encodeURIComponent(b.dataset.ip)+'&protocol='+encodeURIComponent(b.dataset.proto)});
+          load();
+        };
+      });
+    }catch(e){
+      document.getElementById('home-root').innerHTML = '<div class="box danger"><h2>Failed to load device info</h2><p>'+esc(e)+'</p></div>';
+    }
+  }
+  load();
+})();
+</script>
+)==";
 
-static const char HTML_CONFIG_BODY_2[] PROGMEM =
-    "                    </select></td>"
-    "                </tr>"
-    "                <tr>"
-    "                    <th>UART baudrate</th>"
-    "                    <td><select name='uart_baudrate'>";
+static const char HTML_PSU_BODY[] PROGMEM = R"==(
+<div id="psu-root"><div class="box"><p style="color:var(--muted);margin:0">Reading power supply registers…</p></div></div>
+<script>
+(async function(){
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const rows = list => list.map(([k,v]) => '<tr><th>'+esc(k)+'</th><td>'+esc(v)+'</td></tr>').join('');
+  const fv = v => v < 1 ? (v*1000).toFixed(0)+' mV' : v.toFixed(3)+' V';
+  const fi = v => v < 1 ? (v*1000).toFixed(0)+' mA' : v.toFixed(3)+' A';
+  const fp = v => v < 1 ? (v*1000).toFixed(0)+' mW' : v.toFixed(3)+' W';
+  async function load(){
+    const root = document.getElementById('psu-root');
+    try{
+      const r = await fetch('/api/psu', {cache:'no-store'});
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      const d = await r.json();
+      const pRows = (d.presets||[]).map((p,idx) =>
+        '<tr><th colspan="2" style="color:var(--fg);padding-top:12px">Preset '+(idx+1)+' (M'+(idx+1)+')</th></tr>' +
+        rows([['Voltage',fv(p.v)],['Current',fi(p.i)],['OVP',fv(p.ovp)],['OCP',fi(p.ocp)]])
+      ).join('');
+      root.innerHTML =
+        '<div class="box"><h2><span>Power Supply Details</span><button type="button" id="psu-ref">Refresh</button></h2><table class="info"><tbody>'+rows([
+          ['Output',d.out_on?'On':'Off'],
+          ['Set',fv(d.set_v)+' / '+fi(d.set_c)],
+          ['Out',fv(d.out_v)+' / '+fi(d.out_c)+' / '+fp(d.out_p)],
+          ['Protection',d.prot],['Output Mode',d.mode],['Current Range',d.i_range],
+          ['Battery Mode',d.batt_mode?'Yes':'No'],['Voltage Battery',fv(d.batt_v)],
+          ['Ah',d.ah.toFixed(3)+' Ah'],['Wh',d.wh.toFixed(3)+' Wh']
+        ])+'</tbody></table></div>' +
+        '<div class="box"><h2>Environment</h2><table class="info"><tbody>'+rows([
+          ['Voltage In',fv(d.in_v)],
+          ['System Temperature',d.int_t_c.toFixed(0)+' °C / '+d.int_t_f.toFixed(0)+' °F'],
+          ['Probe Temperature',d.ext_t_c < -50 ? '—' : (d.ext_t_c.toFixed(0)+' °C / '+d.ext_t_f.toFixed(0)+' °F')]
+        ])+'</tbody></table></div>' +
+        '<div class="box"><h2>Settings</h2><table class="info"><tbody>'+rows([
+          ['Keypad Locked',d.keypad?'Yes':'No'],['Time',d.clock],
+          ['Take OK',d.take_ok?'Yes':'No'],['Take Out',d.take_out?'Yes':'No'],
+          ['Power on Boot',d.power_on_boot?'Yes':'No'],['Buzzer',d.buzzer?'Yes':'No'],
+          ['Logo',d.logo?'Yes':'No'],['Language',d.language],['Brightness',d.brightness]
+        ])+'</tbody></table></div>' +
+        '<div class="box"><h2>Calibration</h2><table class="info"><tbody>'+rows([
+          ['V_OUT_ZERO',d.cal[0]],['V_OUT_SCALE',d.cal[1]],['V_BACK_ZERO',d.cal[2]],['V_BACK_SCALE',d.cal[3]],
+          ['I_OUT_ZERO',d.cal[4]],['I_OUT_SCALE',d.cal[5]],['I_BACK_ZERO',d.cal[6]],['I_BACK_SCALE',d.cal[7]]
+        ])+'</tbody></table></div>' +
+        '<div class="box"><h2>Presets</h2><table class="info"><tbody>'+pRows+'</tbody></table></div>';
+      document.getElementById('psu-ref').onclick = load;
+    }catch(e){
+      root.innerHTML = '<div class="box danger"><h2>Unable to read power supply</h2><p>'+esc(e)+'</p></div>';
+    }
+  }
+  load();
+})();
+</script>
+)==";
 
-static const char HTML_CONFIG_BODY_3[] PROGMEM =
-    "                    </select></td>"
-    "                </tr>"
-    "                <tr><th></th><td><input type='submit' value='Save'></td></tr>"
-    "            </tbody>"
-    "        </table>"
-    "    </div>"
-    "</form>"
-    "<form method='post' action='/firmware/update/' enctype='multipart/form-data'>"
-    "    <div class='box'>"
-    "        <h2>Firmware Update</h2>"
-    "        <table class='info'>"
-    "            <tbody>"
-    "                <tr>"
-    "                    <th>Firmware .bin file</th>"
-    "                    <td><input type='file' name='firmware' accept='.bin,.gz'></td>"
-    "                </tr>"
-    "                <tr><th></th><td><input type='submit' value='Update'></td></tr>"
-    "            </tbody>"
-    "        </table>"
-    "    </div>"
-    "</form>"
-    "<div class='box danger'>"
-    "    <h2>Danger Zone</h2>"
-    "    <a href='/reboot/dongle/'>Reboot Dongle</a>"
-    "    <a href='/reboot/dongle/?config_portal=true'>Reboot to WiFi Setup Portal</a>"
-    "</div>";
+static const char HTML_CONFIG_BODY[] PROGMEM = R"==(
+<form id="cfg-form">
+  <div class="box">
+    <h2><span>Dongle Configuration</span><span id="cfg-msg" class="badge" style="display:none"></span></h2>
+    <table class="info">
+      <tbody>
+        <tr><th>Time Zone</th><td><select name="timezone" id="tz-sel"></select></td></tr>
+        <tr><th>UART Baudrate</th><td><select name="uart_baudrate" id="baud-sel"></select></td></tr>
+        <tr><th></th><td><button type="submit" class="btn-primary">Save Configuration</button></td></tr>
+      </tbody>
+    </table>
+  </div>
+</form>
+<form method="post" action="/firmware/update/" enctype="multipart/form-data">
+  <div class="box">
+    <h2>Firmware Update</h2>
+    <table class="info">
+      <tbody>
+        <tr><th>Firmware .bin file</th><td><input type="file" name="firmware" accept=".bin,.gz"></td></tr>
+        <tr><th></th><td><input type="submit" value="Update Firmware"></td></tr>
+      </tbody>
+    </table>
+  </div>
+</form>
+<div class="box danger">
+  <h2>Danger Zone</h2>
+  <a href="/reboot/dongle/">Reboot Dongle</a>
+  <a href="/reboot/dongle/?config_portal=true">Reboot to WiFi Setup Portal</a>
+</div>
+<script>
+(async function(){
+  const d = await (await fetch('/api/config', {cache:'no-store'})).json();
+  const tzSel = document.getElementById('tz-sel');
+  const frag = document.createDocumentFragment();
+  for(const tz of d.timezones){
+    const o = document.createElement('option');
+    o.value = tz; o.textContent = tz;
+    if(tz === d.timezone) o.selected = true;
+    frag.appendChild(o);
+  }
+  tzSel.appendChild(frag);
+  const bSel = document.getElementById('baud-sel');
+  for(const b of d.baudrates){
+    const o = document.createElement('option');
+    o.value = b; o.textContent = b;
+    if(b === d.uart_baudrate) o.selected = true;
+    bSel.appendChild(o);
+  }
+  document.getElementById('cfg-form').onsubmit = async e => {
+    e.preventDefault();
+    const body = new URLSearchParams(new FormData(e.target)).toString();
+    const msg = document.getElementById('cfg-msg');
+    msg.style.display = ''; msg.textContent = 'Saving…'; msg.className = 'badge';
+    const r = await fetch('/config/', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body});
+    if(r.ok){ msg.textContent = 'Saved'; msg.className = 'badge ok'; }
+    else { msg.textContent = 'Error'; msg.className = 'badge danger'; }
+  };
+})();
+</script>
+)==";
 
 static const char HTML_REBOOTING_DONGLE_BODY[] PROGMEM =
     "<div class='box'>"

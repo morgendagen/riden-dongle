@@ -30,34 +30,7 @@ static const std::list<uint32_t> uart_baudrates = {
     1000000,
 };
 
-static String voltage_to_string(double voltage)
-{
-    if (voltage < 1) {
-        return String(voltage * 1000, 0) + " mV";
-    } else {
-        return String(voltage, 3) + " V";
-    }
-}
-
-static String current_to_string(double current)
-{
-    if (current < 1) {
-        return String(current * 1000, 0) + " mA";
-    } else {
-        return String(current, 3) + " A";
-    }
-}
-
-static String power_to_string(double power)
-{
-    if (power < 1) {
-        return String(power * 1000, 0) + " mW";
-    } else {
-        return String(power, 3) + " W";
-    }
-}
-
-static String protection_to_string(Protection protection)
+static const char *protection_to_cstr(Protection protection)
 {
     switch (protection) {
     case Protection::OVP:
@@ -69,7 +42,7 @@ static String protection_to_string(Protection protection)
     }
 }
 
-static String outputmode_to_string(OutputMode output_mode)
+static const char *outputmode_to_cstr(OutputMode output_mode)
 {
     switch (output_mode) {
     case OutputMode::CONSTANT_VOLTAGE:
@@ -83,34 +56,49 @@ static String outputmode_to_string(OutputMode output_mode)
 
 static String language_to_string(uint16_t language_id)
 {
-    String language;
     switch (language_id) {
     case 0:
-        language = "English";
-        break;
+        return "English";
     case 1:
-        language = "Chinese";
-        break;
+        return "Chinese";
     case 2:
-        language = "German";
-        break;
+        return "German";
     case 3:
-        language = "French";
-        break;
+        return "French";
     case 4:
-        language = "Russian";
-        break;
+        return "Russian";
     default:
-        language = "Unknown (" + String(language_id, 10) + ")";
-        break;
+        return "Unknown (" + String(language_id, 10) + ")";
     }
-    return language;
+}
+
+static void append_json_str(String &out, const char *s)
+{
+    out += '"';
+    if (s != nullptr) {
+        for (const char *p = s; *p != '\0'; ++p) {
+            char c = *p;
+            if (c == '"' || c == '\\') {
+                out += '\\';
+                out += c;
+            } else if (c == '\n') {
+                out += "\\n";
+            } else if (c == '\r') {
+                out += "\\r";
+            } else if (c == '\t') {
+                out += "\\t";
+            } else if (static_cast<unsigned char>(c) >= 0x20) {
+                out += c;
+            }
+        }
+    }
+    out += '"';
 }
 
 bool RidenHttpServer::begin()
 {
     server.on("/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_root_get, this));
-    server.on("/psu/", HTTP_GET, std::bind(&RidenHttpServer::handle_psu_get, this));
+    server.on("/psu/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_psu_get, this));
     server.on("/config/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_config_get, this));
     server.on("/config/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_config_post, this));
     server.on("/control/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_control_get, this));
@@ -119,6 +107,9 @@ bool RidenHttpServer::begin()
     server.on("/set_i_range", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_set_i_range, this));
     server.on("/set_v", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_set_v, this));
     server.on("/toggle_out", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_toggle_out, this));
+    server.on("/api/info", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_api_info, this));
+    server.on("/api/psu", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_api_psu, this));
+    server.on("/api/config", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_api_config, this));
     server.on("/disconnect_client/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_disconnect_client_post, this));
     server.on("/reboot/dongle/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_reboot_dongle_get, this));
     server.on("/firmware/update/", HTTPMethod::HTTP_POST,
@@ -149,150 +140,265 @@ uint16_t RidenHttpServer::port()
     return HTTP_RAW_PORT;
 }
 
+void RidenHttpServer::send_page(PGM_P body, bool cacheable)
+{
+    server.client().setNoDelay(true);
+    if (cacheable) {
+        server.sendHeader("Cache-Control", "public, max-age=300");
+    } else {
+        server.sendHeader("Cache-Control", "no-store");
+    }
+    size_t total_len = strlen_P(HTML_HEADER) + strlen_P(body) + strlen_P(HTML_FOOTER);
+    server.setContentLength(total_len);
+    server.send(200, "text/html; charset=utf-8", "");
+    server.sendContent_P(HTML_HEADER);
+    server.sendContent_P(body);
+    server.sendContent_P(HTML_FOOTER);
+}
+
 void RidenHttpServer::handle_root_get()
 {
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", HTML_HEADER);
-    if (modbus.is_connected()) {
-        send_dongle_info();
-        send_power_supply_info();
-        send_network_info();
-        send_services();
-        send_connected_clients();
-    } else {
-        server.sendContent_P(HTML_NO_CONNECTION_BODY);
-    }
-    server.sendContent_P(HTML_FOOTER);
-    server.sendContent("");
+    send_page(HTML_HOME_BODY, true);
 }
 
 void RidenHttpServer::handle_psu_get()
 {
-    AllValues all_values;
-
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", HTML_HEADER);
-    if (modbus.is_connected() && modbus.get_all_values(all_values)) {
-        server.sendContent("        <div class='box'>");
-        server.sendContent("            <a style='float:right' href='.'>Refresh</a><h2>Power Supply Details</h2>");
-        server.sendContent("            <table class='info'>");
-        server.sendContent("                <tbody>");
-        send_info_row("Output", all_values.output_on ? "On" : "Off");
-        send_info_row("Set", voltage_to_string(all_values.voltage_set) + " / " + current_to_string(all_values.current_set));
-        send_info_row("Out",
-                      voltage_to_string(all_values.voltage_out) + " / " + current_to_string(all_values.current_out) + " / " + power_to_string(all_values.power_out));
-        send_info_row("Protection", protection_to_string(all_values.protection));
-        send_info_row("Output Mode", outputmode_to_string(all_values.output_mode));
-        send_info_row("Current Range", String(all_values.current_range, 10));
-        send_info_row("Battery Mode", all_values.is_battery_mode ? "Yes" : "No");
-        send_info_row("Voltage Battery", voltage_to_string(all_values.voltage_battery));
-        send_info_row("Ah", String(all_values.ah, 3) + " Ah");
-        send_info_row("Wh", String(all_values.wh, 3) + " Wh");
-        server.sendContent("                </tbody>");
-        server.sendContent("            </table>");
-        server.sendContent("        </div>");
-
-        server.sendContent("        <div class='box'>");
-        server.sendContent("            <h2>Environment</h2>");
-        server.sendContent("            <table class='info'>");
-        server.sendContent("                <tbody>");
-        send_info_row("Voltage In", voltage_to_string(all_values.voltage_in));
-        send_info_row("System Temperature", String(all_values.system_temperature_celsius, 0) + "&deg;C" + " / " + String(all_values.system_temperature_fahrenheit, 0) + "&deg;F");
-        send_info_row("Probe Temperature", String(all_values.probe_temperature_celsius, 0) + "&deg;C" + " / " + String(all_values.probe_temperature_fahrenheit, 0) + "&deg;F");
-        server.sendContent("                </tbody>");
-        server.sendContent("            </table>");
-        server.sendContent("        </div>");
-
-        server.sendContent("        <div class='box'>");
-        server.sendContent("            <h2>Settings</h2>");
-        server.sendContent("            <table class='info'>");
-        server.sendContent("                <tbody>");
-        send_info_row("Keypad Locked", all_values.keypad_locked ? "Yes" : "No");
-        char clock_string[20];
-        sprintf(clock_string, "%04u-%02u-%02u %02u:%02u:%02u",
-                all_values.clock.tm_year + 1900,
-                all_values.clock.tm_mon + 1,
-                all_values.clock.tm_mday,
-                all_values.clock.tm_hour,
-                all_values.clock.tm_min,
-                all_values.clock.tm_sec);
-        send_info_row("Time", clock_string);
-        send_info_row("Take OK", all_values.is_take_ok ? "Yes" : "No");
-        send_info_row("Take Out", all_values.is_take_out ? "Yes" : "No");
-        send_info_row("Power on boot", all_values.is_power_on_boot ? "Yes" : "No");
-        send_info_row("Buzzer enabled", all_values.is_buzzer_enabled ? "Yes" : "No");
-        send_info_row("Logo", all_values.is_logo ? "Yes" : "No");
-        send_info_row("Language", language_to_string(all_values.language));
-        send_info_row("Brightness", String(all_values.brightness, 10));
-        server.sendContent("                </tbody>");
-        server.sendContent("            </table>");
-        server.sendContent("        </div>");
-
-        server.sendContent("        <div class='box'>");
-        server.sendContent("            <h2>Calibration</h2>");
-        server.sendContent("            <table class='info'>");
-        server.sendContent("                <tbody>");
-        send_info_row("V_OUT_ZERO", String(all_values.calibration.V_OUT_ZERO, 10));
-        send_info_row("V_OUT_SCALE", String(all_values.calibration.V_OUT_SCALE, 10));
-        send_info_row("V_BACK_ZERO", String(all_values.calibration.V_BACK_ZERO, 10));
-        send_info_row("V_BACK_SCALE", String(all_values.calibration.V_BACK_SCALE, 10));
-        send_info_row("I_OUT_ZERO", String(all_values.calibration.I_OUT_ZERO, 10));
-        send_info_row("I_OUT_SCALE", String(all_values.calibration.I_OUT_SCALE, 10));
-        send_info_row("I_BACK_ZERO", String(all_values.calibration.I_BACK_ZERO, 10));
-        send_info_row("I_BACK_SCALE", String(all_values.calibration.I_BACK_SCALE, 10));
-        server.sendContent("                </tbody>");
-        server.sendContent("            </table>");
-        server.sendContent("        </div>");
-
-        server.sendContent("        <div class='box'>");
-        server.sendContent("            <h2>Presets</h2>");
-        server.sendContent("            <table class='info'>");
-        server.sendContent("                <tbody>");
-        for (int preset = 0; preset < NUMBER_OF_PRESETS; preset++) {
-            server.sendContent("<tr><th colspan='2' style='text-align:left'>Preset " + String(preset + 1, 10) + " (M" + String(preset + 1, 10) + ")" + "</th></tr>");
-            send_info_row("Preset Voltage", voltage_to_string(all_values.presets[preset].voltage));
-            send_info_row("Preset Current", current_to_string(all_values.presets[preset].current));
-            send_info_row("Preset OVP", voltage_to_string(all_values.presets[preset].over_voltage_protection));
-            send_info_row("Preset OCP", current_to_string(all_values.presets[preset].over_current_protection));
-        }
-        server.sendContent("                </tbody>");
-        server.sendContent("            </table>");
-        server.sendContent("        </div>");
-    } else {
-        server.sendContent_P(HTML_NO_CONNECTION_BODY);
-    }
-    server.sendContent_P(HTML_FOOTER);
-    server.sendContent("");
+    send_page(HTML_PSU_BODY, true);
 }
 
 void RidenHttpServer::handle_config_get()
 {
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", HTML_HEADER);
-    server.sendContent_P(HTML_CONFIG_BODY_1);
+    send_page(HTML_CONFIG_BODY, true);
+}
+
+void RidenHttpServer::handle_control_get(void)
+{
+    send_page(HTML_CONTROL_BODY, true);
+}
+
+void RidenHttpServer::handle_api_info()
+{
+    server.client().setNoDelay(true);
+    server.sendHeader("Cache-Control", "no-store");
+
+    bool connected = modbus.is_connected();
+    if (!connected) {
+        identity_cached = false;
+    }
+
+    const char *hostname = WiFi.getHostname();
+    String ip = WiFi.localIP().toString();
+
+    String json;
+    json.reserve(1024);
+    json += "{\"connected\":";
+    json += connected ? "true" : "false";
+    json += ",\"version\":";
+    append_json_str(json, RidenDongle::version_string);
+    json += ",\"build_time\":";
+    append_json_str(json, RidenDongle::build_time != nullptr ? RidenDongle::build_time : "");
+    json += ",\"hostname\":";
+    append_json_str(json, hostname != nullptr ? hostname : "");
+    json += ",\"ip\":";
+    append_json_str(json, ip.c_str());
+
+    if (connected) {
+        String model = modbus.get_type();
+        String ssid = WiFi.SSID();
+        String subnet = WiFi.subnetMask().toString();
+        String gateway = WiFi.gatewayIP().toString();
+
+        json += ",\"model\":";
+        append_json_str(json, model.c_str());
+        json += ",\"firmware\":";
+        append_json_str(json, get_firmware_version());
+        json += ",\"serial\":";
+        append_json_str(json, get_serial_number());
+        json += ",\"ssid\":";
+        append_json_str(json, ssid.c_str());
+        json += ",\"subnet\":";
+        append_json_str(json, subnet.c_str());
+        json += ",\"gateway\":";
+        append_json_str(json, gateway.c_str());
+
+        json += ",\"dns\":[";
+        bool first_dns = true;
+        for (int i = 0; i < 2; i++) {
+            auto dns = WiFi.dnsIP(i);
+            if (!dns.isSet()) {
+                break;
+            }
+            if (!first_dns) {
+                json += ',';
+            }
+            first_dns = false;
+            String dns_str = dns.toString();
+            append_json_str(json, dns_str.c_str());
+        }
+        json += ']';
+
+        char ports_buf[96];
+        snprintf(ports_buf, sizeof(ports_buf),
+                 ",\"http_port\":%u,\"modbus_port\":%u,\"vxi_port\":%u,\"scpi_port\":%u",
+                 this->port(), bridge.port(), vxi_server.port(), scpi.port());
+        json += ports_buf;
+
+        json += ",\"visa_vxi\":";
+        append_json_str(json, vxi_server.get_visa_resource());
+        json += ",\"visa_raw\":";
+        append_json_str(json, scpi.get_visa_resource());
+
+        json += ",\"clients\":[";
+        bool first_client = true;
+        auto add_clients = [&](const std::list<IPAddress> &list, const String &proto) {
+            for (auto const &cip : list) {
+                if (!first_client) {
+                    json += ',';
+                }
+                first_client = false;
+                String cip_str = cip.toString();
+                json += "{\"ip\":";
+                append_json_str(json, cip_str.c_str());
+                json += ",\"protocol\":";
+                append_json_str(json, proto.c_str());
+                json += '}';
+            }
+        };
+        add_clients(vxi_server.get_connected_clients(), vxi11_protocol);
+        add_clients(scpi.get_connected_clients(), scpi_protocol);
+        add_clients(bridge.get_connected_clients(), modbustcp_protocol);
+        json += ']';
+    }
+
+    json += '}';
+    server.send(200, "application/json", json);
+}
+
+void RidenHttpServer::handle_api_psu()
+{
+    server.client().setNoDelay(true);
+    server.sendHeader("Cache-Control", "no-store");
+
+    AllValues v;
+    if (!modbus.is_connected() || !modbus.get_all_values(v)) {
+        server.send(503, "application/json", "{\"error\":\"Not connected to power supply\"}");
+        return;
+    }
+
+    String json;
+    json.reserve(2200);
+
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "{\"out_on\":%s,\"set_v\":%.3f,\"set_c\":%.3f,\"out_v\":%.3f,\"out_c\":%.3f,\"out_p\":%.3f,"
+             "\"prot\":\"%s\",\"mode\":\"%s\",\"i_range\":%u,\"batt_mode\":%s,\"batt_v\":%.3f,"
+             "\"ah\":%.3f,\"wh\":%.3f,\"in_v\":%.3f,"
+             "\"int_t_c\":%.1f,\"int_t_f\":%.1f,\"ext_t_c\":%.1f,\"ext_t_f\":%.1f,",
+             v.output_on ? "true" : "false",
+             v.voltage_set, v.current_set, v.voltage_out, v.current_out, v.power_out,
+             protection_to_cstr(v.protection), outputmode_to_cstr(v.output_mode),
+             v.current_range, v.is_battery_mode ? "true" : "false", v.voltage_battery,
+             v.ah, v.wh, v.voltage_in,
+             v.system_temperature_celsius, v.system_temperature_fahrenheit,
+             v.probe_temperature_celsius, v.probe_temperature_fahrenheit);
+    json += buf;
+
+    String lang = language_to_string(v.language);
+    snprintf(buf, sizeof(buf),
+             "\"keypad\":%s,\"clock\":\"%04u-%02u-%02u %02u:%02u:%02u\","
+             "\"take_ok\":%s,\"take_out\":%s,\"power_on_boot\":%s,\"buzzer\":%s,\"logo\":%s,"
+             "\"brightness\":%u,\"language\":",
+             v.keypad_locked ? "true" : "false",
+             v.clock.tm_year + 1900, v.clock.tm_mon + 1, v.clock.tm_mday,
+             v.clock.tm_hour, v.clock.tm_min, v.clock.tm_sec,
+             v.is_take_ok ? "true" : "false", v.is_take_out ? "true" : "false",
+             v.is_power_on_boot ? "true" : "false", v.is_buzzer_enabled ? "true" : "false",
+             v.is_logo ? "true" : "false", v.brightness);
+    json += buf;
+    append_json_str(json, lang.c_str());
+
+    snprintf(buf, sizeof(buf),
+             ",\"cal\":[%u,%u,%u,%u,%u,%u,%u,%u],\"presets\":[",
+             v.calibration.V_OUT_ZERO, v.calibration.V_OUT_SCALE,
+             v.calibration.V_BACK_ZERO, v.calibration.V_BACK_SCALE,
+             v.calibration.I_OUT_ZERO, v.calibration.I_OUT_SCALE,
+             v.calibration.I_BACK_ZERO, v.calibration.I_BACK_SCALE);
+    json += buf;
+
+    for (int i = 0; i < NUMBER_OF_PRESETS; i++) {
+        snprintf(buf, sizeof(buf), "%s{\"v\":%.3f,\"i\":%.3f,\"ovp\":%.3f,\"ocp\":%.3f}",
+                 i > 0 ? "," : "",
+                 v.presets[i].voltage,
+                 v.presets[i].current,
+                 v.presets[i].over_voltage_protection,
+                 v.presets[i].over_current_protection);
+        json += buf;
+    }
+    json += "]}";
+
+    server.send(200, "application/json", json);
+}
+
+void RidenHttpServer::handle_api_config()
+{
+    server.client().setNoDelay(true);
+    server.sendHeader("Cache-Control", "no-store");
+
     String configured_tz = riden_config.get_timezone_name();
-    for (int i = 0; i < riden_config.get_number_of_timezones(); i++) {
-        const Timezone &timezone = riden_config.get_timezone(i);
-        String name = timezone.name;
-        if (name == configured_tz) {
-            server.sendContent("<option value='" + name + "' selected>" + name + "</option>");
-        } else {
-            server.sendContent("<option value='" + name + "'>" + name + "</option>");
-        }
-    }
-    server.sendContent_P(HTML_CONFIG_BODY_2);
     uint32_t uart_baudrate = riden_config.get_uart_baudrate();
-    for (uint32_t option : uart_baudrates) {
-        String option_string(option, 10);
-        if (option == uart_baudrate) {
-            server.sendContent("<option value='" + option_string + "' selected>" + option_string + "</option>");
-        } else {
-            server.sendContent("<option value='" + option_string + "'>" + option_string + "</option>");
+    int num_tz = riden_config.get_number_of_timezones();
+
+    String prefix;
+    prefix.reserve(256);
+    prefix += "{\"timezone\":";
+    append_json_str(prefix, configured_tz.c_str());
+    prefix += ",\"uart_baudrate\":";
+    prefix += String(uart_baudrate);
+    prefix += ",\"baudrates\":[";
+    bool first_b = true;
+    for (uint32_t b : uart_baudrates) {
+        if (!first_b) {
+            prefix += ',';
         }
+        first_b = false;
+        prefix += String(b);
     }
-    server.sendContent_P(HTML_CONFIG_BODY_3);
-    server.sendContent_P(HTML_FOOTER);
-    server.sendContent("");
+    prefix += "],\"timezones\":[";
+
+    // Try single-buffer response first; fall back to 1 KB buffered writes if heap is tight.
+    String json;
+    if (json.reserve(11500)) {
+        json += prefix;
+        for (int i = 0; i < num_tz; i++) {
+            const Timezone &tz = riden_config.get_timezone(i);
+            if (i > 0) {
+                json += ',';
+            }
+            append_json_str(json, tz.name);
+        }
+        json += "]}";
+        server.send(200, "application/json", json);
+    } else {
+        server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+        server.send(200, "application/json", "");
+        String chunk;
+        chunk.reserve(1024);
+        chunk += prefix;
+        for (int i = 0; i < num_tz; i++) {
+            const Timezone &tz = riden_config.get_timezone(i);
+            if (i > 0) {
+                chunk += ',';
+            }
+            append_json_str(chunk, tz.name);
+            if (chunk.length() >= 960) {
+                server.sendContent(chunk);
+                chunk = "";
+            }
+        }
+        chunk += "]}";
+        server.sendContent(chunk);
+        server.sendContent("");
+    }
 }
 
 void RidenHttpServer::handle_config_post()
@@ -306,7 +412,8 @@ void RidenHttpServer::handle_config_post()
     riden_config.set_uart_baudrate(uart_baudrate);
     riden_config.commit();
 
-    send_redirect_self();
+    server.client().setNoDelay(true);
+    server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void RidenHttpServer::handle_firmware_update_post()
@@ -314,7 +421,6 @@ void RidenHttpServer::handle_firmware_update_post()
     HTTPUpload &upload = server.upload();
 
     if (upload.status == UPLOAD_FILE_START) {
-        // if(_debug) Serial.setDebugOutput(true);
         uint32_t maxSketchSpace;
 
         WiFiUDP::stopAll();
@@ -339,19 +445,14 @@ void RidenHttpServer::finish_firmware_update_post()
     if (Update.hasError()) {
         server.client().setNoDelay(true);
         server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-        server.send(200, "text/html", HTML_HEADER);
+        server.send(200, "text/html; charset=utf-8", HTML_HEADER);
         server.sendContent_P(HTML_DONGLE_UPDATE_1);
         server.sendContent(Update.getErrorString());
         server.sendContent_P(HTML_DONGLE_UPDATE_2);
         server.sendContent_P(HTML_FOOTER);
         server.sendContent("");
     } else {
-        server.client().setNoDelay(true);
-        server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-        server.send(200, "text/html", HTML_HEADER);
-        server.sendContent_P(HTML_REBOOTING_DONGLE_UPDATE_BODY);
-        server.sendContent_P(HTML_FOOTER);
-        server.sendContent("");
+        send_page(HTML_REBOOTING_DONGLE_UPDATE_BODY, false);
         delay(100);
         server.client().stop();
         ESP.restart();
@@ -373,82 +474,77 @@ void RidenHttpServer::handle_disconnect_client_post()
         }
     }
 
-    send_redirect_root();
+    server.client().setNoDelay(true);
+    server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void RidenHttpServer::handle_reboot_dongle_get()
 {
     String config_arg = server.arg("config_portal");
 
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", HTML_HEADER);
+    server.client().setNoDelay(true);
     if (config_arg == "true") {
         riden_config.set_config_portal_on_boot();
         riden_config.commit();
+        server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+        server.send(200, "text/html; charset=utf-8", HTML_HEADER);
         server.sendContent_P(HTML_REBOOTING_DONGLE_CONFIG_PORTAL_BODY_1);
         server.sendContent(WiFi.getHostname());
         server.sendContent_P(HTML_REBOOTING_DONGLE_CONFIG_PORTAL_BODY_2);
+        server.sendContent_P(HTML_FOOTER);
+        server.sendContent("");
     } else {
-        server.sendContent_P(HTML_REBOOTING_DONGLE_BODY);
+        send_page(HTML_REBOOTING_DONGLE_BODY, false);
     }
-    server.sendContent_P(HTML_FOOTER);
-    server.sendContent("");
     delay(500);
     ESP.reset();
     delay(1000);
 }
 
-void RidenHttpServer::handle_control_get(void)
-{
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", HTML_HEADER);
-    server.sendContent_P(HTML_CONTROL_BODY);
-    server.sendContent_P(HTML_FOOTER);
-    server.sendContent("");
-}
-
 void RidenHttpServer::handle_status_get(void)
 {
-    AllValues all_values;
-    // get a subset of the values, reading in bulk to be fast
-    // Make sure this is below 800ms, because otherwise the graph will suffer
-    if (modbus.is_connected() && modbus.get_all_values(all_values, true)) {
-        String s = "{";
-        s += "\"out_on\": " + String(all_values.output_on ? "true" : "false");
-        s += ",\"set_v\": " + String(all_values.voltage_set, 3);
-        s += ",\"set_c\": " + String(all_values.current_set, 3);
-        s += ",\"out_v\": " + String(all_values.voltage_out, 3);
-        s += ",\"out_c\": " + String(all_values.current_out, 3);
-        s += ",\"batt_mode\": " + String(all_values.is_battery_mode ? "true" : "false");
-        s += ",\"cvmode\": " + String(all_values.output_mode == OutputMode::CONSTANT_VOLTAGE ? "true" : "false");
-        s += ",\"prot\": \"" + protection_to_string(all_values.protection) + "\"";
-        s += ",\"batt_v\": " + String(all_values.voltage_battery, 3);
-        if (all_values.probe_temperature_celsius < -50.0) {
-            s += ",\"ext_t_c\": null";
+    server.client().setNoDelay(true);
+    server.sendHeader("Cache-Control", "no-store");
+
+    AllValues v;
+    if (modbus.is_connected() && modbus.get_all_values(v, true)) {
+        char ext_buf[16];
+        if (v.probe_temperature_celsius < -50.0) {
+            strcpy(ext_buf, "null");
         } else {
-            s += ",\"ext_t_c\": " + String(all_values.probe_temperature_celsius, 2);
+            snprintf(ext_buf, sizeof(ext_buf), "%.2f", v.probe_temperature_celsius);
         }
-        s += ",\"int_t_c\": " + String(all_values.system_temperature_celsius, 2);
-        s += ",\"ah\": " + String(all_values.ah, 3);
-        s += ",\"wh\": " + String(all_values.wh, 3);
-        s += ",\"max_v\": " + String(modbus.get_max_voltage(), 3);
-        s += ",\"max_c\": " + String(modbus.get_max_current(), 3);
-        s += ",\"i_range\": " + String(all_values.current_range);
-        s += ",\"range_button\": " + String(modbus.supports_current_ranges() ? "true" : "false");
+
+        char ranges_buf[48] = "";
         if (modbus.supports_current_ranges()) {
-            s += ",\"ranges\": [\"" + String(modbus.get_current_range_label(0)) + "\",\"" + String(modbus.get_current_range_label(1)) + "\"]";
+            snprintf(ranges_buf, sizeof(ranges_buf), ",\"ranges\":[\"%s\",\"%s\"]",
+                     modbus.get_current_range_label(0), modbus.get_current_range_label(1));
         }
-        s += ",\"precision\": " + String(modbus.get_precision());
-        s += "}";
-        server.send(200, "application/json", s);
+
+        char buf[448];
+        snprintf(buf, sizeof(buf),
+                 "{\"out_on\":%s,\"set_v\":%.3f,\"set_c\":%.3f,\"out_v\":%.3f,\"out_c\":%.3f,"
+                 "\"in_v\":%.3f,\"batt_mode\":%s,\"cvmode\":%s,\"prot\":\"%s\",\"batt_v\":%.3f,"
+                 "\"ext_t_c\":%s,\"int_t_c\":%.2f,\"ah\":%.3f,\"wh\":%.3f,"
+                 "\"max_v\":%.3f,\"max_c\":%.3f,\"i_range\":%u,\"range_button\":%s%s,\"precision\":%u}",
+                 v.output_on ? "true" : "false",
+                 v.voltage_set, v.current_set, v.voltage_out, v.current_out,
+                 v.voltage_in, v.is_battery_mode ? "true" : "false",
+                 v.output_mode == OutputMode::CONSTANT_VOLTAGE ? "true" : "false",
+                 protection_to_cstr(v.protection), v.voltage_battery,
+                 ext_buf, v.system_temperature_celsius, v.ah, v.wh,
+                 modbus.get_max_voltage(), modbus.get_max_current(),
+                 v.current_range, modbus.supports_current_ranges() ? "true" : "false",
+                 ranges_buf, modbus.get_precision());
+        server.send(200, "application/json", buf);
     } else {
         server.send(500, "text/plain", "Not connected to power supply");
     }
-    server.sendContent("");
 }
 
 void RidenHttpServer::handle_set_i()
 {
+    server.client().setNoDelay(true);
     String s = server.arg("plain");
     double v = std::strtod(s.c_str(), nullptr);
     if (modbus.is_connected() && modbus.set_current_set(v)) {
@@ -460,6 +556,7 @@ void RidenHttpServer::handle_set_i()
 
 void RidenHttpServer::handle_set_i_range()
 {
+    server.client().setNoDelay(true);
     String s = server.arg("plain");
     uint16_t range = (uint16_t)strtoul(s.c_str(), nullptr, 10); // 0 = 6A, 1 = 12A
     if (modbus.is_connected() && modbus.set_current_range(range)) {
@@ -471,6 +568,7 @@ void RidenHttpServer::handle_set_i_range()
 
 void RidenHttpServer::handle_set_v()
 {
+    server.client().setNoDelay(true);
     String s = server.arg("plain");
     double v = std::strtod(s.c_str(), nullptr);
     if (modbus.is_connected() && modbus.set_voltage_set(v)) {
@@ -488,162 +586,29 @@ void RidenHttpServer::handle_toggle_out()
             get_output_on = false;
         }
         if (modbus.set_output_on(!get_output_on)) {
-            // and reply with full data set
             handle_status_get();
         } else {
+            server.client().setNoDelay(true);
             server.send(500, "text/plain", "Failed to toggle output");
         }
     } else {
+        server.client().setNoDelay(true);
         server.send(500, "text/plain", "Not connected to power supply");
     }
 }
 
 void RidenHttpServer::send_redirect_root()
 {
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", "<html><body><script>window.location = '/';</script></body></html>");
-    server.sendContent("");
+    server.client().setNoDelay(true);
+    server.sendHeader("Location", "/");
+    server.send(303, "text/plain", "");
 }
 
 void RidenHttpServer::send_redirect_self()
 {
-    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", "<html>");
-    server.sendContent("<body>");
-    server.sendContent("<script>");
-    server.sendContent("  location.replace('");
-    server.sendContent(server.uri());
-    server.sendContent("');");
-    server.sendContent("</script>");
-    server.sendContent("</body>");
-    server.sendContent("</html>");
-    server.sendContent("");
-}
-
-void RidenHttpServer::send_dongle_info()
-{
-    server.sendContent("        <div class='box'>");
-    server.sendContent("            <h2>Riden Dongle</h2>");
-    server.sendContent("            <table class='info'>");
-    server.sendContent("                <tbody>");
-    send_info_row("Version", RidenDongle::version_string);
-    if (RidenDongle::build_time != nullptr) {
-        send_info_row("Build Time", RidenDongle::build_time);
-    }
-    server.sendContent("                </tbody>");
-    server.sendContent("            </table>");
-    server.sendContent("        </div>");
-}
-
-void RidenHttpServer::send_power_supply_info()
-{
-    String type = modbus.get_type();
-
-    server.sendContent("        <div class='box'>");
-    server.sendContent("            <a style='float:right' href='/psu/'>Details</a><h2>Power Supply</h2>");
-    server.sendContent("            <table class='info'>");
-    server.sendContent("                <tbody>");
-    send_info_row("Model", type);
-    send_info_row("Firmware", get_firmware_version());
-    send_info_row("Serial Number", get_serial_number());
-    server.sendContent("                </tbody>");
-    server.sendContent("            </table>");
-    server.sendContent("        </div>");
-}
-
-void RidenHttpServer::send_network_info()
-{
-    server.sendContent("        <div class='box'>");
-    server.sendContent("            <h2>Network Configuration</h2>");
-    server.sendContent("            <table class='info'>");
-    server.sendContent("                <tbody>");
-    send_info_row("Hostname", WiFi.getHostname());
-    send_info_row("MDNS", String(WiFi.getHostname()) + ".local");
-    send_info_row("WiFi network", WiFi.SSID());
-    send_info_row("IP", WiFi.localIP().toString());
-    send_info_row("Subnet", WiFi.subnetMask().toString());
-    send_info_row("Default Gateway", WiFi.gatewayIP().toString());
-    for (int i = 0;; i++) {
-        auto dns = WiFi.dnsIP(i);
-        if (!dns.isSet()) {
-            break;
-        }
-        send_info_row("DNS", dns.toString());
-    }
-    server.sendContent("                </tbody>");
-    server.sendContent("            </table>");
-    server.sendContent("        </div>");
-}
-
-void RidenHttpServer::send_services()
-{
-    server.sendContent("        <div class='box'>");
-    server.sendContent("            <h2>Network Services</h2>");
-    server.sendContent("            <table class='info'>");
-    server.sendContent("                <tbody>");
-    send_info_row("Web Server Port", String(this->port(), 10));
-    send_info_row("Modbus TCP Port", String(bridge.port(), 10));
-    send_info_row("VXI-11 Port", String(vxi_server.port(), 10));
-    send_info_row("SCPI RAW Port", String(scpi.port(), 10));
-    send_info_row("VISA Resource Address VXI-11", vxi_server.get_visa_resource());
-    send_info_row("VISA Resource Address RAW", scpi.get_visa_resource());
-    server.sendContent("                </tbody>");
-    server.sendContent("            </table>");
-    server.sendContent("        </div>");
-}
-
-void RidenHttpServer::send_connected_clients()
-{
-    server.sendContent("        <div class='box'>");
-    server.sendContent("            <h2>Connected Clients</h2>");
-    server.sendContent("            <table class='clients'>");
-    server.sendContent("                <thead><tr>");
-    server.sendContent("                <th>IP address</th>");
-    server.sendContent("                <th>Protocol</th>");
-    server.sendContent("                <th></th>");
-    server.sendContent("                </tr></thead>");
-    server.sendContent("                <tbody>");
-    for (auto const &ip : vxi_server.get_connected_clients()) {
-        send_client_row(ip, vxi11_protocol);
-    }
-    for (auto const &ip : scpi.get_connected_clients()) {
-        send_client_row(ip, scpi_protocol);
-    }
-    for (auto const &ip : bridge.get_connected_clients()) {
-        send_client_row(ip, modbustcp_protocol);
-    }
-    server.sendContent("                </tbody>");
-    server.sendContent("            </table>");
-    server.sendContent("        </div>");
-}
-
-void RidenHttpServer::send_client_row(const IPAddress &ip, const String protocol)
-{
-    server.sendContent("<tr>");
-    server.sendContent("<td>");
-    server.sendContent(ip.toString());
-    server.sendContent("</td>");
-    server.sendContent("<td>");
-    server.sendContent(protocol);
-    server.sendContent("</td>");
-    server.sendContent("<td><form method='post' action='/disconnect_client/'>");
-    server.sendContent("<input type='hidden' name='ip' value='" + ip.toString() + "'>");
-    server.sendContent("<input type='hidden' name='protocol' value='" + protocol + "'>");
-    server.sendContent("<input type='submit' value='Disconnect'>");
-    server.sendContent("</form></td>");
-    server.sendContent("</tr>");
-}
-
-void RidenHttpServer::send_info_row(const String key, const String value)
-{
-    server.sendContent("                    <tr>");
-    server.sendContent("                        <th>");
-    server.sendContent(key);
-    server.sendContent("</th>");
-    server.sendContent("                        <td>");
-    server.sendContent(value);
-    server.sendContent("</td>");
-    server.sendContent("                    </tr>");
+    server.client().setNoDelay(true);
+    server.sendHeader("Location", server.uri());
+    server.send(303, "text/plain", "");
 }
 
 void RidenHttpServer::handle_not_found()
@@ -653,8 +618,9 @@ void RidenHttpServer::handle_not_found()
 
 void RidenHttpServer::handle_modbus_qps()
 {
+    server.client().setNoDelay(true);
     server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    server.send(200, "text/html", HTML_HEADER);
+    server.send(200, "text/html; charset=utf-8", HTML_HEADER);
     unsigned long start = millis();
     double voltage;
     for (int i = 0; i < 200; i++) {
@@ -663,9 +629,9 @@ void RidenHttpServer::handle_modbus_qps()
     unsigned long end = millis();
     double qps = 1000.0 * double(100) / double(end - start);
     LOG_F("qps = %f\r\n", qps);
-    server.sendContent("<p>Result = ");
+    server.sendContent("<div class='box'><h2>Modbus Benchmark</h2><p>Result = ");
     server.sendContent(String(qps, 1));
-    server.sendContent(" queries/second</p>");
+    server.sendContent(" queries/second</p></div>");
     server.sendContent_P(HTML_FOOTER);
     server.sendContent("");
 }
@@ -677,7 +643,6 @@ void RidenHttpServer::handle_lxi_identification()
     String subnet_mask = WiFi.subnetMask().toString();
     String mac_address = WiFi.macAddress();
     String gateway = WiFi.gatewayIP().toString();
-    // The values to be substituted
     const char *values[] = {
         model.c_str(),
         get_serial_number(),
@@ -694,6 +659,7 @@ void RidenHttpServer::handle_lxi_identification()
     TinyTemplateEngineMemoryReader reader(LXI_IDENTIFICATION_TEMPLATE);
     reader.keepLineEnds(true);
 
+    server.client().setNoDelay(true);
     server.setContentLength(CONTENT_LENGTH_UNKNOWN);
     server.send(200, "text/xml");
     TinyTemplateEngine engine(reader);
@@ -707,19 +673,22 @@ void RidenHttpServer::handle_lxi_identification()
 
 const char *RidenHttpServer::get_firmware_version()
 {
-    static char firmware_version_string[10];
-
-    uint16_t firmware_version;
-    modbus.get_firmware_version(firmware_version);
-    sprintf(firmware_version_string, "%u.%u", firmware_version / 100u, firmware_version % 100u);
-    return firmware_version_string;
+    if (!identity_cached && modbus.is_connected()) {
+        uint16_t fw = 0;
+        uint32_t sn = 0;
+        modbus.get_firmware_version(fw);
+        modbus.get_serial_number(sn);
+        snprintf(cached_fw, sizeof(cached_fw), "%u.%u", fw / 100u, fw % 100u);
+        snprintf(cached_sn, sizeof(cached_sn), "%08u", sn);
+        identity_cached = true;
+    }
+    return cached_fw;
 }
 
 const char *RidenHttpServer::get_serial_number()
 {
-    static char serial_number_string[10];
-    uint32_t serial_number;
-    modbus.get_serial_number(serial_number);
-    sprintf(serial_number_string, "%08u", serial_number);
-    return serial_number_string;
+    if (!identity_cached && modbus.is_connected()) {
+        get_firmware_version();
+    }
+    return cached_sn;
 }

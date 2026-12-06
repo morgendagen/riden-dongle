@@ -19,7 +19,11 @@ namespace RidenDongle
 class RidenHttpServer
 {
   public:
-    explicit RidenHttpServer(RidenModbus &modbus, RidenScpi &scpi, RidenModbusBridge &bridge, VXI_Server &vxi_server) : modbus(modbus), scpi(scpi), bridge(bridge), vxi_server(vxi_server), server(HTTP_RAW_PORT) {}
+    explicit RidenHttpServer(RidenModbus &modbus, RidenScpi &scpi, RidenModbusBridge &bridge, VXI_Server &vxi_server) : modbus(modbus), scpi(scpi), bridge(bridge), vxi_server(vxi_server), server(HTTP_RAW_PORT)
+    {
+        cached_fw[0] = '\0';
+        cached_sn[0] = '\0';
+    }
     bool begin();
     void loop(void);
     uint16_t port();
@@ -47,23 +51,20 @@ class RidenHttpServer
     void handle_set_v();
     void handle_set_i_range();
     void handle_toggle_out();
-    
+    void handle_api_info();
+    void handle_api_psu();
+    void handle_api_config();
+
     void handle_modbus_qps();
+    void send_page(PGM_P body, bool cacheable = true);
     void send_redirect_root();
     void send_redirect_self();
 
-    void send_dongle_info();
-    void send_network_info();
-    void send_services();
-    void send_power_supply_info();
-    void send_connected_clients();
-
-    void send_as_chunks(const char *str);
-    void send_info_row(const String key, const String value);
-    void send_client_row(const IPAddress &ip, const String protocol);
-
     const char *get_firmware_version();
     const char *get_serial_number();
+    bool identity_cached = false;
+    char cached_fw[12];
+    char cached_sn[12];
 };
 
 } // namespace RidenDongle
