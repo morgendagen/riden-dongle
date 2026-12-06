@@ -4,9 +4,9 @@
 
 #pragma once
 
+#include <riden_compat.h>
 #include <riden_modbus/riden_modbus.h>
 
-#include <ESP8266WiFi.h>
 #include <SCPI_Parser.h>
 #include <list>
 
@@ -21,7 +21,7 @@ namespace RidenDongle
 class RidenScpi
 {
   public:
-    explicit RidenScpi(RidenModbus &ridenModbus, uint16_t port = DEFAULT_SCPI_PORT) : ridenModbus(ridenModbus), tcpServer(port) {}
+    explicit RidenScpi(RidenModbus &ridenModbus, uint16_t port = DEFAULT_SCPI_PORT) : ridenModbus(ridenModbus), tcpServer(port), scpi_port(port) {}
 
     bool begin();
     bool loop();
@@ -66,6 +66,7 @@ class RidenScpi
     static scpi_interface_t scpi_interface;
 
     WiFiServer tcpServer;
+    uint16_t scpi_port;
     WiFiClient client;
 
     void reset_buffers();

@@ -2,10 +2,9 @@
 //
 // SPDX-License-Identifier: MIT
 
+#include <riden_compat.h>
 #include <riden_logging/riden_logging.h>
 #include <riden_modbus_bridge/riden_modbus_bridge.h>
-
-#include <ESP8266mDNS.h>
 
 using namespace RidenDongle;
 
@@ -31,10 +30,9 @@ bool RidenModbusBridge::begin()
     modbus_tcp.onRaw(::modbus_tcp_raw_callback);
     modbus_tcp.server();
 
-    if (MDNS.isRunning()) {
+    if (riden_mdns_is_running()) {
         // See https://github.com/espressif/esp-idf/blob/master/examples/protocols/modbus/tcp/mb_tcp_master/main/tcp_master.c#L266
-        auto modbus_service = MDNS.addService(NULL, "modbus", "tcp", MODBUSTCP_PORT);
-        MDNS.addServiceTxt(modbus_service, "unitid", MODBUS_ADDRESS);
+        riden_mdns_add_service("modbus", "tcp", MODBUSTCP_PORT, "unitid", MODBUS_ADDRESS);
     }
 
     LOG_LN("RidenModbusBridge initialized");

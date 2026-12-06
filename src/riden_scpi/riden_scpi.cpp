@@ -7,7 +7,7 @@
 #include <riden_scpi/riden_scpi.h>
 
 #include <Arduino.h>
-#include <ESP8266mDNS.h>
+#include <riden_compat.h>
 #include <SCPI_Parser.h>
 #include <functional>
 
@@ -771,10 +771,9 @@ bool RidenScpi::begin()
     tcpServer.begin();
     tcpServer.setNoDelay(true);
 
-    if (MDNS.isRunning()) {
+    if (riden_mdns_is_running()) {
         LOG_LN("RidenScpi advertising as scpi-raw.");
-        auto scpi_service = MDNS.addService(NULL, "scpi-raw", "tcp", tcpServer.port());
-        MDNS.addServiceTxt(scpi_service, "version", SCPI_STD_VERSION_REVISION);
+        riden_mdns_add_service("scpi-raw", "tcp", port(), "version", SCPI_STD_VERSION_REVISION);
     }
 
     LOG_LN("RidenScpi initialized");
@@ -847,7 +846,7 @@ bool RidenScpi::loop()
 
 uint16_t RidenScpi::port()
 {
-    return tcpServer.port();
+    return scpi_port;
 }
 
 std::list<IPAddress> RidenScpi::get_connected_clients()

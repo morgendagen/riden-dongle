@@ -7,8 +7,7 @@
 */
 
 #include "utilities.h"
-#include <ESP8266WiFi.h>
-#include <WiFiUdp.h>
+#include <riden_compat.h>
 
 /*  The get functions take the connection (UDP or TCP client),
     read the available data, and return the length of data
