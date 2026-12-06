@@ -92,9 +92,10 @@ Modbus::ResultCode RidenModbusBridge::modbus_tcp_raw_callback(uint8_t *data, uin
     }
 
     // Set up ourself for forwarding the response to our ModbusTCP instance.
+    // Use get_current_client_ip() instead of source->ipaddr (which is uint32_t / IPv4-only).
     transaction_id = source->transactionId;
     slave_id = source->slaveId;
-    ip = source->ipaddr;
+    ip = modbus_tcp.get_current_client_ip();
     riden_modbus.modbus.onRaw(::modbus_rtu_raw_callback);
     return Modbus::EX_SUCCESS; // Stops ModbusTCP from processing the data
 #endif
@@ -127,7 +128,7 @@ Modbus::ResultCode RidenModbusBridge::modbus_rtu_raw_callback(uint8_t *data, uin
     // Clear state
     transaction_id = 0;
     slave_id = 0;
-    ip = 0;
+    ip = IPAddress();
     return Modbus::EX_SUCCESS; // Stops ModbusRTU from processing the data
 #endif
 }
@@ -161,4 +162,12 @@ void RidenModbusTCP::disconnect_client(const IPAddress &ip)
         delete tcpclient[n];
         tcpclient[n] = nullptr;
     }
+}
+
+IPAddress RidenModbusTCP::get_current_client_ip()
+{
+    if (n >= 0 && n < MODBUSIP_MAX_CLIENTS && tcpclient[n] != nullptr && tcpclient[n]->connected()) {
+        return tcpclient[n]->remoteIP();
+    }
+    return IPAddress();
 }

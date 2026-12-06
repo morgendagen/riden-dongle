@@ -26,6 +26,11 @@ class RidenModbusTCP : public ModbusTCP
      * @param ip IP-address of client to disconnect.
      */
     void disconnect_client(const IPAddress &ip);
+
+    /**
+     * @brief Get the full IPAddress (IPv4 or IPv6) of the client currently being serviced.
+     */
+    IPAddress get_current_client_ip();
 };
 
 /**
@@ -53,7 +58,7 @@ class RidenModbusBridge
     // State of any currently running modbus command
     uint16_t transaction_id = 0; // ModbusTCP transaction
     uint8_t slave_id = 0;        // Request slave
-    uint32_t ip = 0;
+    IPAddress ip;
 };
 
 } // namespace RidenDongle

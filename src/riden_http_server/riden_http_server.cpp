@@ -9,6 +9,9 @@
 #include <vxi11_server/vxi_server.h>
 
 #include <ESP8266mDNS.h>
+#if LWIP_IPV6
+#include <AddrList.h>
+#endif
 #include <TinyTemplateEngineMemoryReader.h>
 #include <list>
 
@@ -561,6 +564,13 @@ void RidenHttpServer::send_network_info()
     send_info_row("MDNS", String(WiFi.getHostname()) + ".local");
     send_info_row("WiFi network", WiFi.SSID());
     send_info_row("IP", WiFi.localIP().toString());
+#if LWIP_IPV6
+    for (auto a : addrList) {
+        if (!a.isV4()) {
+            send_info_row(a.isLocal() ? "IPv6 (Link-Local)" : "IPv6", a.toString());
+        }
+    }
+#endif
     send_info_row("Subnet", WiFi.subnetMask().toString());
     send_info_row("Default Gateway", WiFi.gatewayIP().toString());
     for (int i = 0;; i++) {
