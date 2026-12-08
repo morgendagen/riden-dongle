@@ -9,6 +9,9 @@
 #include <riden_modbus_bridge/riden_modbus_bridge.h>
 #include <riden_scpi/riden_scpi.h>
 #include <vxi11_server/vxi_server.h>
+#ifdef ESP32
+#include <riden_ble/riden_ble.h>
+#endif
 
 #define HTTP_RAW_PORT 80
 
@@ -18,7 +21,12 @@ namespace RidenDongle
 class RidenHttpServer
 {
   public:
+#ifdef ESP32
+    explicit RidenHttpServer(RidenModbus &modbus, RidenScpi &scpi, RidenModbusBridge &bridge, VXI_Server &vxi_server, RidenBle *ble = nullptr)
+        : modbus(modbus), scpi(scpi), bridge(bridge), vxi_server(vxi_server), ble(ble), server(HTTP_RAW_PORT) {}
+#else
     explicit RidenHttpServer(RidenModbus &modbus, RidenScpi &scpi, RidenModbusBridge &bridge, VXI_Server &vxi_server) : modbus(modbus), scpi(scpi), bridge(bridge), vxi_server(vxi_server), server(HTTP_RAW_PORT) {}
+#endif
     bool begin();
     void loop(void);
     uint16_t port();
@@ -28,6 +36,9 @@ class RidenHttpServer
     RidenScpi &scpi;
     RidenModbusBridge &bridge;
     VXI_Server &vxi_server;
+#ifdef ESP32
+    RidenBle *ble = nullptr;
+#endif
     RidenWebServer server;
 
     void handle_root_get();
@@ -35,6 +46,9 @@ class RidenHttpServer
     void handle_config_get();
     void handle_config_post();
     void handle_disconnect_client_post();
+#ifdef ESP32
+    void handle_ble_clear_bonds_post();
+#endif
     void handle_reboot_dongle_get();
     void handle_firmware_update_post();
     void finish_firmware_update_post();

@@ -17,6 +17,9 @@ using namespace RidenDongle;
 static const String scpi_protocol = "SCPI RAW";
 static const String modbustcp_protocol = "Modbus TCP";
 static const String vxi11_protocol = "VXI-11";
+#ifdef ESP32
+static const String ble_protocol = "BLE NUS";
+#endif
 static const std::list<uint32_t> uart_baudrates = {
     9600,
     19200,
@@ -120,6 +123,9 @@ bool RidenHttpServer::begin()
     server.on("/set_v", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_set_v, this));
     server.on("/toggle_out", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_toggle_out, this));
     server.on("/disconnect_client/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_disconnect_client_post, this));
+#ifdef ESP32
+    server.on("/ble/clear_bonds/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_ble_clear_bonds_post, this));
+#endif
     server.on("/reboot/dongle/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_reboot_dongle_get, this));
     server.on("/firmware/update/", HTTPMethod::HTTP_POST,
               std::bind(&RidenHttpServer::finish_firmware_update_post, this),
@@ -292,7 +298,19 @@ void RidenHttpServer::handle_config_get()
     server.sendContent("</select></td></tr>");
     server.sendContent("<tr><th>UART RX Pin (GPIO)</th><td><input type='number' name='uart_rx_pin' min='0' max='21' value='" + String(riden_config.get_uart_rx_pin()) + "'></td></tr>");
     server.sendContent("<tr><th>UART TX Pin (GPIO)</th><td><input type='number' name='uart_tx_pin' min='0' max='21' value='" + String(riden_config.get_uart_tx_pin()) + "'></td></tr>");
+    bool ble_en = riden_config.get_ble_enabled();
+    String ble_name = riden_config.get_ble_name();
+    ble_name.replace("'", "&#39;");
+    ble_name.replace("<", "&lt;");
+    ble_name.replace(">", "&gt;");
+    uint32_t ble_pin = riden_config.get_ble_pin();
+    server.sendContent(String("<tr><th>BLE SCPI (Nordic UART)</th><td><select name='ble_enabled'><option value='0'") +
+                       (ble_en ? "" : " selected") + ">Disabled</option><option value='1'" +
+                       (ble_en ? " selected" : "") + ">Enabled</option></select></td></tr>");
+    server.sendContent("<tr><th>BLE Device Name</th><td><input type='text' name='ble_name' maxlength='29' placeholder='Default (hostname)' value='" + ble_name + "'></td></tr>");
+    server.sendContent("<tr><th>BLE Pairing PIN</th><td><input type='number' name='ble_pin' min='0' max='999999' placeholder='0 (no PIN)' value='" + String(ble_pin) + "'></td></tr>");
     server.sendContent("<tr><th></th><td><input type='submit' value='Save'></td></tr></tbody></table></div></form>");
+    server.sendContent("<form method='post' action='/ble/clear_bonds/'><div class='box'><h2>Bluetooth LE Pairing</h2><table class='info'><tbody><tr><th>Stored Bonds</th><td><input type='submit' value='Clear BLE Bonds'></td></tr></tbody></table></div></form>");
     server.sendContent("<form method='post' action='/firmware/update/' enctype='multipart/form-data'><div class='box'><h2>Firmware Update</h2><table class='info'><tbody><tr><th>Firmware .bin file</th><td><input type='file' name='firmware' accept='.bin'></td></tr><tr><th></th><td><input type='submit' value='Update'></td></tr></tbody></table></div></form>");
     server.sendContent("<div class='box danger'><h2>Danger Zone</h2><a href='/reboot/dongle/'>Reboot Dongle</a><br><a href='/reboot/dongle/?config_portal=true'>Reboot Dongle to Web Configuration Portal</a><br></div>");
 #else
@@ -318,6 +336,18 @@ void RidenHttpServer::handle_config_post()
         LOG_F("Selected UART RX/TX pins: %d / %d\r\n", rx_pin, tx_pin);
         riden_config.set_uart_rx_pin(rx_pin);
         riden_config.set_uart_tx_pin(tx_pin);
+    }
+    if (server.hasArg("ble_enabled")) {
+        bool ble_en = server.arg("ble_enabled") == "1" || server.arg("ble_enabled") == "true";
+        String ble_name = server.arg("ble_name");
+        ble_name.trim();
+        uint32_t ble_pin = server.hasArg("ble_pin") ? (uint32_t)std::strtoul(server.arg("ble_pin").c_str(), nullptr, 10) : 0;
+        riden_config.set_ble_enabled(ble_en);
+        riden_config.set_ble_name(ble_name);
+        riden_config.set_ble_pin(ble_pin);
+        if (ble != nullptr) {
+            ble->reconfigure(ble_en, ble_name.c_str(), ble_pin);
+        }
     }
 #endif
     riden_config.commit();
@@ -381,6 +411,13 @@ void RidenHttpServer::handle_disconnect_client_post()
 {
     String ip_string = server.arg("ip");
     String protocol = server.arg("protocol");
+#ifdef ESP32
+    if (protocol == ble_protocol && ble != nullptr) {
+        ble->disconnect_client();
+        send_redirect_root();
+        return;
+    }
+#endif
     IPAddress ip;
     if (ip.fromString(ip_string)) {
         if (protocol == scpi_protocol) {
@@ -394,6 +431,17 @@ void RidenHttpServer::handle_disconnect_client_post()
 
     send_redirect_root();
 }
+
+#ifdef ESP32
+void RidenHttpServer::handle_ble_clear_bonds_post()
+{
+    if (ble != nullptr) {
+        ble->clear_bonds();
+    }
+    server.sendHeader("Location", "/config/");
+    server.send(303);
+}
+#endif
 
 void RidenHttpServer::handle_reboot_dongle_get()
 {
@@ -606,6 +654,12 @@ void RidenHttpServer::send_services()
     send_info_row("SCPI RAW Port", String(scpi.port(), 10));
     send_info_row("VISA Resource Address VXI-11", vxi_server.get_visa_resource());
     send_info_row("VISA Resource Address RAW", scpi.get_visa_resource());
+#ifdef ESP32
+    if (ble != nullptr) {
+        String ble_status = ble->is_enabled() ? ("Enabled (" + String(ble->get_device_name()) + ")") : String("Disabled");
+        send_info_row("BLE SCPI (Nordic UART)", ble_status);
+    }
+#endif
     server.sendContent("                </tbody>");
     server.sendContent("            </table>");
     server.sendContent("        </div>");
@@ -631,6 +685,12 @@ void RidenHttpServer::send_connected_clients()
     for (auto const &ip : bridge.get_connected_clients()) {
         send_client_row(ip, modbustcp_protocol);
     }
+#ifdef ESP32
+    if (ble != nullptr && ble->is_client_connected()) {
+        String addr(ble->get_client_address());
+        server.sendContent("<tr><td>" + addr + "</td><td>" + ble_protocol + "</td><td><form method='post' action='/disconnect_client/'><input type='hidden' name='ip' value='" + addr + "'><input type='hidden' name='protocol' value='" + ble_protocol + "'><input type='submit' value='Disconnect'></form></td></tr>");
+    }
+#endif
     server.sendContent("                </tbody>");
     server.sendContent("            </table>");
     server.sendContent("        </div>");

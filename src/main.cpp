@@ -11,6 +11,9 @@
 #include <vxi11_server/rpc_bind_server.h>
 #include <vxi11_server/vxi_server.h>
 #include <scpi_bridge/scpi_bridge.h>
+#ifdef ESP32
+#include <riden_ble/riden_ble.h>
+#endif
 
 #include <Arduino.h>
 #include <ArduinoOTA.h>
@@ -48,7 +51,12 @@ static RidenModbusBridge modbus_bridge(riden_modbus); ///< The modbus TCP server
 static SCPI_handler scpi_handler(riden_scpi);         ///< The bridge from the vxi server to the SCPI command handler
 static VXI_Server vxi_server(scpi_handler);           ///< The vxi server
 static RPC_Bind_Server rpc_bind_server(vxi_server);   ///< The RPC_Bind_Server for the vxi server
+#ifdef ESP32
+static RidenBle riden_ble(riden_scpi);                ///< BLE Nordic UART Service SCPI server
+static RidenHttpServer http_server(riden_modbus, riden_scpi, modbus_bridge, vxi_server, &riden_ble); ///< The web server
+#else
 static RidenHttpServer http_server(riden_modbus, riden_scpi, modbus_bridge, vxi_server); ///< The web server
+#endif
 
 /**
  * Invoked by led_ticker to flash the LED.
@@ -115,6 +123,9 @@ void setup()
         modbus_bridge.begin();
         vxi_server.begin();
         rpc_bind_server.begin();
+#ifdef ESP32
+        riden_ble.begin(hostname);
+#endif
 
         // turn off led
         led_ticker.detach();
@@ -244,11 +255,15 @@ void loop()
         modbus_bridge.loop();
         rpc_bind_server.loop();
         vxi_server.loop();
+#ifdef ESP32
+        riden_ble.loop();
+#endif
     }
     http_server.loop();
     ArduinoOTA.handle();
 #ifdef ESP32
     handle_serial_console();
+    delay(1); // Yield single-core ESP32-C3 CPU cleanly to BLE/Wi-Fi tasks
 #endif
 }
 

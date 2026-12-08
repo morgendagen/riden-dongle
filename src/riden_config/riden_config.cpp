@@ -10,7 +10,7 @@
 #include <EEPROM.h>
 
 #define MAGIC "RD"
-#define CURRENT_CONFIG_VERSION 3
+#define CURRENT_CONFIG_VERSION 4
 
 using namespace RidenDongle;
 
@@ -43,6 +43,19 @@ struct RidenConfigStructV3 {
     uint32_t uart_baudrate;
     int8_t uart_rx_pin;
     int8_t uart_tx_pin;
+};
+
+// V4 Configuration Struct
+struct RidenConfigStructV4 {
+    RidenConfigHeader header;
+    char tz_name[100];
+    bool config_portal_on_boot;
+    uint32_t uart_baudrate;
+    int8_t uart_rx_pin;
+    int8_t uart_tx_pin;
+    bool ble_enabled;
+    uint32_t ble_pin;
+    char ble_name[32];
 };
 
 #define STRINGIZER(arg) #arg
@@ -93,6 +106,21 @@ bool RidenConfig::begin()
             uart_baudrate = config.uart_baudrate;
             uart_rx_pin = config.uart_rx_pin;
             uart_tx_pin = config.uart_tx_pin;
+            success = true;
+            break;
+        }
+        case 4: {
+            RidenConfigStructV4 config;
+            EEPROM.get(0, config);
+            tz_name = config.tz_name;
+            config_portal_on_boot = config.config_portal_on_boot;
+            uart_baudrate = config.uart_baudrate;
+            uart_rx_pin = config.uart_rx_pin;
+            uart_tx_pin = config.uart_tx_pin;
+            ble_enabled = config.ble_enabled;
+            ble_pin = config.ble_pin;
+            config.ble_name[sizeof(config.ble_name) - 1] = '\0';
+            ble_name = config.ble_name;
             success = true;
             break;
         }
@@ -192,24 +220,63 @@ void RidenConfig::set_uart_tx_pin(int8_t pin)
     this->uart_tx_pin = pin;
 }
 
+bool RidenConfig::get_ble_enabled()
+{
+    return ble_enabled;
+}
+
+void RidenConfig::set_ble_enabled(bool enabled)
+{
+    this->ble_enabled = enabled;
+}
+
+uint32_t RidenConfig::get_ble_pin()
+{
+    return ble_pin;
+}
+
+void RidenConfig::set_ble_pin(uint32_t pin)
+{
+    this->ble_pin = pin > 999999u ? 999999u : pin;
+}
+
+String RidenConfig::get_ble_name()
+{
+    return ble_name;
+}
+
+void RidenConfig::set_ble_name(String name)
+{
+    name.trim();
+    if (name.length() > 31) {
+        name = name.substring(0, 31);
+    }
+    this->ble_name = name;
+}
+
 bool RidenConfig::commit()
 {
 #ifdef MOCK_RIDEN
     return true;
 #else
-    RidenConfigStructV3 config;
+    RidenConfigStructV4 config;
+    memset(&config, 0, sizeof(config));
     memcpy(config.header.magic, MAGIC, sizeof(MAGIC));
     config.header.config_version = CURRENT_CONFIG_VERSION;
-    strcpy(config.tz_name, tz_name.c_str());
+    strncpy(config.tz_name, tz_name.c_str(), sizeof(config.tz_name) - 1);
     config.config_portal_on_boot = config_portal_on_boot;
     config.uart_baudrate = uart_baudrate;
     config.uart_rx_pin = uart_rx_pin;
     config.uart_tx_pin = uart_tx_pin;
+    config.ble_enabled = ble_enabled;
+    config.ble_pin = ble_pin;
+    strncpy(config.ble_name, ble_name.c_str(), sizeof(config.ble_name) - 1);
     LOG_F("Saving configuration (%u bytes)\r\n", sizeof(config));
     LOG_F("\tTimezone: %s\r\n", config.tz_name);
     LOG_F("\tPortal on boot: %s\r\n", (config.config_portal_on_boot) ? "Yes" : "No");
     LOG_F("\tUART baudrate: %u\r\n", config.uart_baudrate);
     LOG_F("\tUART RX/TX pins: %d / %d\r\n", config.uart_rx_pin, config.uart_tx_pin);
+    LOG_F("\tBLE enabled: %s (name='%s', pin=%06u)\r\n", config.ble_enabled ? "Yes" : "No", config.ble_name, config.ble_pin);
     EEPROM.put(0, config);
     bool success = EEPROM.commit();
     if (success) {

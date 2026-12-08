@@ -40,6 +40,7 @@ class RidenScpi
     void release_external_control() { external_control = false; }
     void write(const char *data, size_t len);
     scpi_result_t read(char *data, size_t *len, size_t max_len);
+    bool execute_external(const char *cmd, size_t cmd_len, char *resp, size_t *resp_len, size_t max_len);
 
   private:
     RidenModbus &ridenModbus;

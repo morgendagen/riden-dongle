@@ -35,6 +35,12 @@ class RidenConfig
     void set_uart_rx_pin(int8_t pin);
     int8_t get_uart_tx_pin();
     void set_uart_tx_pin(int8_t pin);
+    bool get_ble_enabled();
+    void set_ble_enabled(bool enabled);
+    uint32_t get_ble_pin();
+    void set_ble_pin(uint32_t pin);
+    String get_ble_name();
+    void set_ble_name(String name);
 
   private:
     String tz_name = "";
@@ -42,6 +48,9 @@ class RidenConfig
     uint32_t uart_baudrate = DEFAULT_UART_BAUDRATE;
     int8_t uart_rx_pin = -1;
     int8_t uart_tx_pin = -1;
+    bool ble_enabled = false;
+    uint32_t ble_pin = 0;
+    String ble_name = "";
 };
 
 extern RidenConfig riden_config;

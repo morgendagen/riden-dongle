@@ -741,6 +741,43 @@ scpi_result_t RidenScpi::read(char *data, size_t *len, size_t max_len){
     return SCPI_RES_OK;
 }
 
+bool RidenScpi::execute_external(const char *cmd, size_t cmd_len, char *resp, size_t *resp_len, size_t max_len)
+{
+    if (!initialized || cmd == nullptr || cmd_len == 0 || resp == nullptr || resp_len == nullptr) {
+        return false;
+    }
+    *resp_len = 0;
+
+    bool needs_nl = (cmd[cmd_len - 1] != '\n');
+    size_t total_len = cmd_len + (needs_nl ? 1 : 0);
+    if (total_len > SCPI_INPUT_BUFFER_LENGTH) {
+        LOG_F("ERROR: RidenScpi external buffer overflow.\n");
+        return false;
+    }
+
+    bool prev_external = external_control;
+    external_control = true;
+    external_output_ready = false;
+    write_buffer_length = 0;
+
+    memcpy(scpi_context.buffer.data, cmd, cmd_len);
+    if (needs_nl) {
+        scpi_context.buffer.data[cmd_len] = '\n';
+    }
+    scpi_context.buffer.position = total_len;
+    scpi_context.buffer.length = total_len;
+    SCPI_Input(&scpi_context, NULL, 0);
+
+    if (external_output_ready && write_buffer_length > 0 && write_buffer_length <= max_len) {
+        memcpy(resp, write_buffer, write_buffer_length);
+        *resp_len = write_buffer_length;
+    }
+    write_buffer_length = 0;
+    external_output_ready = false;
+    external_control = prev_external;
+    return true;
+}
+
 bool RidenScpi::begin()
 {
     if (initialized) {
