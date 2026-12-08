@@ -8,7 +8,7 @@
 #include <riden_logging/riden_logging.h>
 #include <vxi11_server/vxi_server.h>
 
-#include <ESP8266mDNS.h>
+#include <riden_compat.h>
 #include <TinyTemplateEngineMemoryReader.h>
 #include <list>
 
@@ -17,6 +17,9 @@ using namespace RidenDongle;
 static const String scpi_protocol = "SCPI RAW";
 static const String modbustcp_protocol = "Modbus TCP";
 static const String vxi11_protocol = "VXI-11";
+#ifdef ESP32
+static const String ble_protocol = "BLE NUS";
+#endif
 static const std::list<uint32_t> uart_baudrates = {
     9600,
     19200,
@@ -120,6 +123,9 @@ bool RidenHttpServer::begin()
     server.on("/set_v", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_set_v, this));
     server.on("/toggle_out", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_toggle_out, this));
     server.on("/disconnect_client/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_disconnect_client_post, this));
+#ifdef ESP32
+    server.on("/ble/clear_bonds/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_ble_clear_bonds_post, this));
+#endif
     server.on("/reboot/dongle/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_reboot_dongle_get, this));
     server.on("/firmware/update/", HTTPMethod::HTTP_POST,
               std::bind(&RidenHttpServer::finish_firmware_update_post, this),
@@ -129,11 +135,9 @@ bool RidenHttpServer::begin()
     server.onNotFound(std::bind(&RidenHttpServer::handle_not_found, this));
     server.begin(port());
 
-    if (MDNS.isRunning() && modbus.is_connected()) {
-        auto lxi_service = MDNS.addService(NULL, "lxi", "tcp", port()); // allows discovery by lxi-tools
-        MDNS.addServiceTxt(lxi_service, "path", "/");
-        auto http_service = MDNS.addService(NULL, "http", "tcp", port());
-        MDNS.addServiceTxt(http_service, "path", "/");
+    if (riden_mdns_is_running() && modbus.is_connected()) {
+        riden_mdns_add_service("lxi", "tcp", port(), "path", "/"); // allows discovery by lxi-tools
+        riden_mdns_add_service("http", "tcp", port(), "path", "/");
     }
 
     return true;
@@ -290,7 +294,28 @@ void RidenHttpServer::handle_config_get()
             server.sendContent("<option value='" + option_string + "'>" + option_string + "</option>");
         }
     }
+#ifdef ESP32
+    server.sendContent("</select></td></tr>");
+    server.sendContent("<tr><th>UART RX Pin (GPIO)</th><td><input type='number' name='uart_rx_pin' min='0' max='21' value='" + String(riden_config.get_uart_rx_pin()) + "'></td></tr>");
+    server.sendContent("<tr><th>UART TX Pin (GPIO)</th><td><input type='number' name='uart_tx_pin' min='0' max='21' value='" + String(riden_config.get_uart_tx_pin()) + "'></td></tr>");
+    bool ble_en = riden_config.get_ble_enabled();
+    String ble_name = riden_config.get_ble_name();
+    ble_name.replace("'", "&#39;");
+    ble_name.replace("<", "&lt;");
+    ble_name.replace(">", "&gt;");
+    uint32_t ble_pin = riden_config.get_ble_pin();
+    server.sendContent(String("<tr><th>BLE SCPI (Nordic UART)</th><td><select name='ble_enabled'><option value='0'") +
+                       (ble_en ? "" : " selected") + ">Disabled</option><option value='1'" +
+                       (ble_en ? " selected" : "") + ">Enabled</option></select></td></tr>");
+    server.sendContent("<tr><th>BLE Device Name</th><td><input type='text' name='ble_name' maxlength='29' placeholder='Default (hostname)' value='" + ble_name + "'></td></tr>");
+    server.sendContent("<tr><th>BLE Pairing PIN</th><td><input type='number' name='ble_pin' min='0' max='999999' placeholder='0 (no PIN)' value='" + String(ble_pin) + "'></td></tr>");
+    server.sendContent("<tr><th></th><td><input type='submit' value='Save'></td></tr></tbody></table></div></form>");
+    server.sendContent("<form method='post' action='/ble/clear_bonds/'><div class='box'><h2>Bluetooth LE Pairing</h2><table class='info'><tbody><tr><th>Stored Bonds</th><td><input type='submit' value='Clear BLE Bonds'></td></tr></tbody></table></div></form>");
+    server.sendContent("<form method='post' action='/firmware/update/' enctype='multipart/form-data'><div class='box'><h2>Firmware Update</h2><table class='info'><tbody><tr><th>Firmware .bin file</th><td><input type='file' name='firmware' accept='.bin'></td></tr><tr><th></th><td><input type='submit' value='Update'></td></tr></tbody></table></div></form>");
+    server.sendContent("<div class='box danger'><h2>Danger Zone</h2><a href='/reboot/dongle/'>Reboot Dongle</a><br><a href='/reboot/dongle/?config_portal=true'>Reboot Dongle to Web Configuration Portal</a><br></div>");
+#else
     server.sendContent_P(HTML_CONFIG_BODY_3);
+#endif
     server.sendContent_P(HTML_FOOTER);
     server.sendContent("");
 }
@@ -304,6 +329,27 @@ void RidenHttpServer::handle_config_post()
     LOG_F("Selected baudrate: %u\r\n", uart_baudrate);
     riden_config.set_timezone_name(tz);
     riden_config.set_uart_baudrate(uart_baudrate);
+#ifdef ESP32
+    if (server.hasArg("uart_rx_pin") && server.hasArg("uart_tx_pin")) {
+        int8_t rx_pin = (int8_t)std::strtol(server.arg("uart_rx_pin").c_str(), nullptr, 10);
+        int8_t tx_pin = (int8_t)std::strtol(server.arg("uart_tx_pin").c_str(), nullptr, 10);
+        LOG_F("Selected UART RX/TX pins: %d / %d\r\n", rx_pin, tx_pin);
+        riden_config.set_uart_rx_pin(rx_pin);
+        riden_config.set_uart_tx_pin(tx_pin);
+    }
+    if (server.hasArg("ble_enabled")) {
+        bool ble_en = server.arg("ble_enabled") == "1" || server.arg("ble_enabled") == "true";
+        String ble_name = server.arg("ble_name");
+        ble_name.trim();
+        uint32_t ble_pin = server.hasArg("ble_pin") ? (uint32_t)std::strtoul(server.arg("ble_pin").c_str(), nullptr, 10) : 0;
+        riden_config.set_ble_enabled(ble_en);
+        riden_config.set_ble_name(ble_name);
+        riden_config.set_ble_pin(ble_pin);
+        if (ble != nullptr) {
+            ble->reconfigure(ble_en, ble_name.c_str(), ble_pin);
+        }
+    }
+#endif
     riden_config.commit();
 
     send_redirect_self();
@@ -315,14 +361,17 @@ void RidenHttpServer::handle_firmware_update_post()
 
     if (upload.status == UPLOAD_FILE_START) {
         // if(_debug) Serial.setDebugOutput(true);
-        uint32_t maxSketchSpace;
-
-        WiFiUDP::stopAll();
-        maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
-
+        riden_udp_stop_all();
+#ifdef ESP32
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+            Update.end();
+        }
+#else
+        uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
         if (!Update.begin(maxSketchSpace)) { // start with max available size
             Update.end();
         }
+#endif
     } else if (upload.status == UPLOAD_FILE_WRITE) {
         if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
         }
@@ -341,7 +390,7 @@ void RidenHttpServer::finish_firmware_update_post()
         server.setContentLength(CONTENT_LENGTH_UNKNOWN);
         server.send(200, "text/html", HTML_HEADER);
         server.sendContent_P(HTML_DONGLE_UPDATE_1);
-        server.sendContent(Update.getErrorString());
+        server.sendContent(riden_update_error_string());
         server.sendContent_P(HTML_DONGLE_UPDATE_2);
         server.sendContent_P(HTML_FOOTER);
         server.sendContent("");
@@ -362,6 +411,13 @@ void RidenHttpServer::handle_disconnect_client_post()
 {
     String ip_string = server.arg("ip");
     String protocol = server.arg("protocol");
+#ifdef ESP32
+    if (protocol == ble_protocol && ble != nullptr) {
+        ble->disconnect_client();
+        send_redirect_root();
+        return;
+    }
+#endif
     IPAddress ip;
     if (ip.fromString(ip_string)) {
         if (protocol == scpi_protocol) {
@@ -375,6 +431,17 @@ void RidenHttpServer::handle_disconnect_client_post()
 
     send_redirect_root();
 }
+
+#ifdef ESP32
+void RidenHttpServer::handle_ble_clear_bonds_post()
+{
+    if (ble != nullptr) {
+        ble->clear_bonds();
+    }
+    server.sendHeader("Location", "/config/");
+    server.send(303);
+}
+#endif
 
 void RidenHttpServer::handle_reboot_dongle_get()
 {
@@ -394,7 +461,7 @@ void RidenHttpServer::handle_reboot_dongle_get()
     server.sendContent_P(HTML_FOOTER);
     server.sendContent("");
     delay(500);
-    ESP.reset();
+    riden_restart();
     delay(1000);
 }
 
@@ -563,9 +630,9 @@ void RidenHttpServer::send_network_info()
     send_info_row("IP", WiFi.localIP().toString());
     send_info_row("Subnet", WiFi.subnetMask().toString());
     send_info_row("Default Gateway", WiFi.gatewayIP().toString());
-    for (int i = 0;; i++) {
+    for (int i = 0; i < 2; i++) {
         auto dns = WiFi.dnsIP(i);
-        if (!dns.isSet()) {
+        if (!riden_ip_is_set(dns)) {
             break;
         }
         send_info_row("DNS", dns.toString());
@@ -587,6 +654,12 @@ void RidenHttpServer::send_services()
     send_info_row("SCPI RAW Port", String(scpi.port(), 10));
     send_info_row("VISA Resource Address VXI-11", vxi_server.get_visa_resource());
     send_info_row("VISA Resource Address RAW", scpi.get_visa_resource());
+#ifdef ESP32
+    if (ble != nullptr) {
+        String ble_status = ble->is_enabled() ? ("Enabled (" + String(ble->get_device_name()) + ")") : String("Disabled");
+        send_info_row("BLE SCPI (Nordic UART)", ble_status);
+    }
+#endif
     server.sendContent("                </tbody>");
     server.sendContent("            </table>");
     server.sendContent("        </div>");
@@ -612,6 +685,12 @@ void RidenHttpServer::send_connected_clients()
     for (auto const &ip : bridge.get_connected_clients()) {
         send_client_row(ip, modbustcp_protocol);
     }
+#ifdef ESP32
+    if (ble != nullptr && ble->is_client_connected()) {
+        String addr(ble->get_client_address());
+        server.sendContent("<tr><td>" + addr + "</td><td>" + ble_protocol + "</td><td><form method='post' action='/disconnect_client/'><input type='hidden' name='ip' value='" + addr + "'><input type='hidden' name='protocol' value='" + ble_protocol + "'><input type='submit' value='Disconnect'></form></td></tr>");
+    }
+#endif
     server.sendContent("                </tbody>");
     server.sendContent("            </table>");
     server.sendContent("        </div>");

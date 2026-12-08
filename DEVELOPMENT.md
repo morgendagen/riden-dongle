@@ -17,6 +17,11 @@ Beware that this configuration uses `SoftwareSerial`
 for the connection to the power supply, which limits
 the safe UART baudrate to 38400 bps.
 
+Alternatively, you can use an **ESP32-C3** board (`env:esp32c3`), which uses
+hardware `Serial1` on configurable GPIO pins (default `RX=20`, `TX=21`) for the
+power supply while keeping the native USB-C `Serial` port free for flashing,
+logging, and serial WiFi/UART configuration.
+
 ## Serial Port Configuration
 
 In order to upload new firmware as well as monitor the serial
@@ -35,6 +40,11 @@ Example content:
     UPLOAD_PORT_nodemcuv2=/dev/cu.SLAB_USBtoUART
     MONITOR_PORT_nodemcuv2=/dev/cu.SLAB_USBtoUART
     #EXTRA_BUILD_FLAGS_nodemcuv2=-D WM_DEBUG_LEVEL=DEBUG_DEV -D MODBUSRTU_DEBUG -D MODBUSIP_DEBUG
+
+    # env:esp32c3
+    UPLOAD_PORT_esp32c3=/dev/ttyACM0
+    MONITOR_PORT_esp32c3=/dev/ttyACM0
+    #EXTRA_BUILD_FLAGS_esp32c3=-D MODBUS_RX=20 -D MODBUS_TX=21 -D STATUS_LED_PIN=8
 
 
 ## Testing GitHub Workflow Locally

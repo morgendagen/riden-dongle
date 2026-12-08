@@ -173,8 +173,22 @@ as part of the repository.
 If you want to compile, you will need [PlatformIO](https://platformio.org/) in order to
 compile the firmware.
 
-No configuration is necessary; simply execute `pio run` and wait.
+For the default **ESP-12F / ESP8266** dongle, no configuration is necessary; simply execute `pio run` and wait.
 The firmware is located at `.pio/build/esp12e/firmware.bin`.
+
+### ESP32-C3 Target (`esp32c3`)
+
+An **ESP32-C3** build target (e.g. for ESP32-C3 Mini / SuperMini / DevKitM-1 boards) is also provided:
+
+```bash
+pio run -e esp32c3
+```
+
+The firmware is located at `.pio/build/esp32c3/firmware.bin`.
+
+- Uses hardware **`Serial1`** for Modbus RTU communication with the power supply, leaving the native **USB-C `Serial`** port free for flashing, debugging, and serial configuration.
+- **Configurable UART pins**: Default pins are `RX = GPIO20` (connect to PSU `TX`) and `TX = GPIO21` (connect to PSU `RX`), with status LED on `GPIO8`. You can override them at build time via `EXTRA_BUILD_FLAGS_esp32c3` (`-D MODBUS_RX=<gpio> -D MODBUS_TX=<gpio> -D STATUS_LED_PIN=<gpio>`) or change the UART RX/TX GPIO pins at runtime on the `/config/` web page (or over USB-C serial).
+- **Wiring to the PSU WiFi header**: Connect `5V → 5V/VBUS`, `GND → GND`, `PSU TX → RX (GPIO20)`, and `PSU RX → TX (GPIO21)` (3.3V TTL logic). Leave `EN`/`ISP` unconnected.
 
 ## Flashing the Firmware
 
@@ -188,10 +202,16 @@ You can use multiple tools to flash the firmware. The most well known are:
 - platformio
 - esptool (also available without installation: https://espressif.github.io/esptool-js/)
 
-Example with PlatformIO:
+Example with PlatformIO (ESP-12F):
 
 ```bash
 pio run -t upload --upload-port <ESP12F serial port>
+```
+
+Example with PlatformIO (ESP32-C3 over USB-C):
+
+```bash
+pio run -e esp32c3 -t upload --upload-port <ESP32-C3 serial port>
 ```
 
 and wait for the firmware to be flashed.
@@ -256,6 +276,16 @@ be able to connect to the dongle at
 `http://RDxxxx-ssssssss.local`. If that does not work, try
 `http://<ip address>`, where `<ip address>` is the IP address of
 the dongle on your WiFi. You can find that in your router's DHCP client list.
+
+### Configuring WiFi & UART Pins over USB-C Serial (ESP32-C3)
+
+On the **ESP32-C3** target, you can also configure WiFi and UART pins directly over the USB-C serial interface (`115200` baud), both during the initial WiFiManager portal and during normal operation:
+
+- `WIFI <ssid> <password>` — save WiFi credentials and connect immediately
+- `WIFI STATUS` — print WiFi connection state, IP address, RSSI, and UART pin/baudrate settings
+- `WIFI RESET` — erase stored WiFi credentials and restart into the setup portal
+- `UART <rx_gpio> <tx_gpio> [baud]` — save Modbus `Serial1` RX/TX pins (and optional baudrate) to EEPROM
+- `REBOOT` / `HELP`
 
 ## Power Supply Configuration requirements
 
