@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
+#include "bench_html.h"
 #include "http_static.h"
 #include <riden_config/riden_config.h>
 #include <riden_http_server/riden_http_server.h>
@@ -114,11 +115,15 @@ bool RidenHttpServer::begin()
     server.on("/config/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_config_get, this));
     server.on("/config/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_config_post, this));
     server.on("/control/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_control_get, this));
+    server.on("/bench", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_bench_get, this));
+    server.on("/bench/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_bench_get, this));
     server.on("/status", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_status_get, this));
     server.on("/set_i", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_set_i, this));
     server.on("/set_i_range", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_set_i_range, this));
     server.on("/set_v", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_set_v, this));
     server.on("/toggle_out", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_toggle_out, this));
+    server.on("/api/ovp_ocp", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_api_ovp_ocp, this));
+    server.on("/api/preset/recall", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_api_preset_recall, this));
     server.on("/disconnect_client/", HTTPMethod::HTTP_POST, std::bind(&RidenHttpServer::handle_disconnect_client_post, this));
     server.on("/reboot/dongle/", HTTPMethod::HTTP_GET, std::bind(&RidenHttpServer::handle_reboot_dongle_get, this));
     server.on("/firmware/update/", HTTPMethod::HTTP_POST,
@@ -154,6 +159,9 @@ void RidenHttpServer::handle_root_get()
     server.setContentLength(CONTENT_LENGTH_UNKNOWN);
     server.send(200, "text/html", HTML_HEADER);
     if (modbus.is_connected()) {
+        server.sendContent("        <div class='box' style='text-align:center;padding:12px'>");
+        server.sendContent("            <a href='/bench/' style='display:inline-block;padding:8px 18px;background:#1f5fd0;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold'>&#9889; Riden Bench starten</a>");
+        server.sendContent("        </div>");
         send_dongle_info();
         send_power_supply_info();
         send_network_info();
@@ -407,6 +415,57 @@ void RidenHttpServer::handle_control_get(void)
     server.sendContent("");
 }
 
+void RidenHttpServer::handle_bench_get(void)
+{
+    server.sendHeader("Content-Encoding", "gzip");
+    server.sendHeader("Cache-Control", "public, max-age=3600");
+    server.send_P(200, "text/html; charset=utf-8", reinterpret_cast<const char *>(RIDEN_BENCH_HTML_GZ), RIDEN_BENCH_HTML_GZ_LEN);
+}
+
+void RidenHttpServer::handle_api_ovp_ocp(void)
+{
+    String s = server.arg("plain");
+    int comma = s.indexOf(',');
+    if (comma < 0 || !modbus.is_connected()) {
+        server.send(400, "text/plain", "Expected ovp,ocp");
+        return;
+    }
+    double ovp = std::strtod(s.substring(0, comma).c_str(), nullptr);
+    double ocp = std::strtod(s.substring(comma + 1).c_str(), nullptr);
+    if (modbus.set_over_voltage_protection(ovp) && modbus.set_over_current_protection(ocp)) {
+        server.send(200, "text/plain", "OK");
+    } else {
+        server.send(500, "text/plain", "Failed to set OVP/OCP");
+    }
+}
+
+void RidenHttpServer::handle_api_preset_recall(void)
+{
+    String s = server.arg("plain");
+    uint8_t idx = (uint8_t)strtoul(s.c_str(), nullptr, 10);
+    if (!modbus.is_connected() || idx < 1 || idx > NUMBER_OF_PRESETS) {
+        server.send(400, "text/plain", "Invalid preset index");
+        return;
+    }
+    if (idx == 9) {
+        // Workaround for Riden firmware off-by-one bug where Register::Preset ignores 9 (M9)
+        Preset p;
+        if (modbus.get_preset(idx, p)) {
+            modbus.set_over_voltage_protection(p.over_voltage_protection);
+            modbus.set_over_current_protection(p.over_current_protection);
+            modbus.set_voltage_set(p.voltage);
+            modbus.set_current_set(p.current);
+            server.send(200, "text/plain", "OK");
+            return;
+        }
+    }
+    if (modbus.set_preset(idx)) {
+        server.send(200, "text/plain", "OK");
+    } else {
+        server.send(500, "text/plain", "Failed to recall preset");
+    }
+}
+
 void RidenHttpServer::handle_status_get(void)
 {
     AllValues all_values;
@@ -419,6 +478,7 @@ void RidenHttpServer::handle_status_get(void)
         s += ",\"set_c\": " + String(all_values.current_set, 3);
         s += ",\"out_v\": " + String(all_values.voltage_out, 3);
         s += ",\"out_c\": " + String(all_values.current_out, 3);
+        s += ",\"in_v\": " + String(all_values.voltage_in, 3);
         s += ",\"batt_mode\": " + String(all_values.is_battery_mode ? "true" : "false");
         s += ",\"cvmode\": " + String(all_values.output_mode == OutputMode::CONSTANT_VOLTAGE ? "true" : "false");
         s += ",\"prot\": \"" + protection_to_string(all_values.protection) + "\"";
